@@ -269,6 +269,16 @@ public class FileLoadOperation {
     private RandomAccessFile fileReadStream;
     private byte[] cdnCheckBytes;
     private boolean requestingCdnOffsets;
+    // SilentGram v2.0.40: the CDN hash pre-request had no client-side timeout
+    // upstream — a lost getCdnFileHashes response stalled the whole download
+    // forever. Retry it forever: 3s without a response, then cancel the
+    // in-flight request and re-ask for the same offset, until the download is
+    // cancelled. A real server error still fails the download immediately.
+    private static final long CDN_OFFSETS_TIMEOUT_MS = 3000;
+    private int cdnOffsetsReqId;
+    private int cdnOffsetsAttemptId;
+    private long cdnOffsetsOffset;
+    private Runnable cdnOffsetsTimeoutRunnable;
 
     public final ArrayList<Integer> uiRequestTokens = new ArrayList<>();
     public ArrayList<RequestInfo> requestInfos;
@@ -1516,6 +1526,7 @@ public class FileLoadOperation {
 
     private void cleanup() {
         cancelAllChunkTimeouts();
+        cancelCdnOffsetsRequest();
         try {
             if (fileOutputStream != null) {
                 try {
@@ -1829,10 +1840,21 @@ public class FileLoadOperation {
             return;
         }
         requestingCdnOffsets = true;
+        cdnOffsetsOffset = offset;
+        sendCdnOffsetsRequest();
+    }
+
+    private void sendCdnOffsetsRequest() {
+        cdnOffsetsAttemptId++;
+        final int attemptId = cdnOffsetsAttemptId;
         TLRPC.TL_upload_getCdnFileHashes req = new TLRPC.TL_upload_getCdnFileHashes();
         req.file_token = cdnToken;
-        req.offset = offset;
-        ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> {
+        req.offset = cdnOffsetsOffset;
+        cdnOffsetsReqId = ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> {
+            if (cdnOffsetsAttemptId != attemptId || (state != stateDownloading && state != stateCancelling)) {
+                return;
+            }
+            cancelCdnOffsetsTimeout();
             if (error != null) {
                 onFail(false, 0);
             } else if (response instanceof Vector) {
@@ -1868,6 +1890,42 @@ public class FileLoadOperation {
                 }
             }
         }, null, null, 0, datacenterId, ConnectionsManager.ConnectionTypeGeneric, true);
+        scheduleCdnOffsetsTimeout(attemptId);
+    }
+
+    private void scheduleCdnOffsetsTimeout(final int attemptId) {
+        cancelCdnOffsetsTimeout();
+        cdnOffsetsTimeoutRunnable = () -> onCdnOffsetsTimeout(attemptId);
+        Utilities.stageQueue.postRunnable(cdnOffsetsTimeoutRunnable, CDN_OFFSETS_TIMEOUT_MS);
+    }
+
+    private void cancelCdnOffsetsTimeout() {
+        if (cdnOffsetsTimeoutRunnable != null) {
+            Utilities.stageQueue.cancelRunnable(cdnOffsetsTimeoutRunnable);
+            cdnOffsetsTimeoutRunnable = null;
+        }
+    }
+
+    private void cancelCdnOffsetsRequest() {
+        cancelCdnOffsetsTimeout();
+        if (cdnOffsetsReqId != 0) {
+            ConnectionsManager.getInstance(currentAccount).cancelRequest(cdnOffsetsReqId, true);
+            cdnOffsetsReqId = 0;
+        }
+        requestingCdnOffsets = false;
+    }
+
+    private void onCdnOffsetsTimeout(final int attemptId) {
+        if (cdnOffsetsAttemptId != attemptId || !requestingCdnOffsets) {
+            return;
+        }
+        if (state != stateDownloading) {
+            return;
+        }
+        FileLog.d("cdn offsets timeout, retrying offset=" + cdnOffsetsOffset);
+        ConnectionsManager.getInstance(currentAccount).cancelRequest(cdnOffsetsReqId, true);
+        cdnOffsetsReqId = 0;
+        sendCdnOffsetsRequest();
     }
 
     protected boolean processRequestResult(RequestInfo requestInfo, TLRPC.TL_error error) {
@@ -2307,13 +2365,14 @@ public class FileLoadOperation {
     // SilentGram v2.0.36: a chunk request has no client-side timeout upstream.
     // The native layer retries download requests on connection events, but if the
     // connection stays up with a lost response, the chunk waits forever and the
-    // loader spins before the download even starts. Bound every chunk: 10s
-    // without a server ack, up to 2 tries total. The quick ack proves the server
+    // loader spins before the download even starts. Retry every chunk forever:
+    // 3s without a server ack, then cancel the in-flight request and re-send
+    // the same chunk (same offset — the download resumes, never restarts),
+    // until the user cancels the download. The quick ack proves the server
     // has the request, so an acked chunk is never cut — a long file on a slow
     // link keeps downloading. Only a chunk with no ack at all is cut and
-    // re-sent. After 2 tries the operation fails outright instead of spinning.
-    private static final long CHUNK_TIMEOUT_MS = 10000;
-    private static final int CHUNK_MAX_ATTEMPTS = 2;
+    // re-sent.
+    private static final long CHUNK_TIMEOUT_MS = 3000;
 
     private void sendChunkRequest(final RequestInfo requestInfo) {
         requestInfo.chunkAttempts++;
@@ -2374,14 +2433,9 @@ public class FileLoadOperation {
         if (state != stateDownloading || !requestInfos.contains(requestInfo)) {
             return;
         }
-        if (requestInfo.chunkAttempts < CHUNK_MAX_ATTEMPTS) {
-            FileLog.d("chunk timeout, retrying offset=" + requestInfo.offset + " attempt=" + (requestInfo.chunkAttempts + 1));
-            ConnectionsManager.getInstance(currentAccount).cancelRequest(requestInfo.requestToken, true);
-            sendChunkRequest(requestInfo);
-        } else {
-            FileLog.d("chunk timeout, giving up offset=" + requestInfo.offset);
-            onFail(false, 0);
-        }
+        FileLog.d("chunk timeout, retrying offset=" + requestInfo.offset + " attempt=" + (requestInfo.chunkAttempts + 1));
+        ConnectionsManager.getInstance(currentAccount).cancelRequest(requestInfo.requestToken, true);
+        sendChunkRequest(requestInfo);
     }
 
     protected void startDownloadRequest(int useConnectionType) {

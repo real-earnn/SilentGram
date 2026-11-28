@@ -25,8 +25,13 @@ import java.util.Arrays;
 public class UserConfig extends BaseController {
 
     public static int selectedAccount;
-    public final static int MAX_ACCOUNT_DEFAULT_COUNT = 3;
-    public final static int MAX_ACCOUNT_COUNT = 4;
+    // SilentGram: Telegram caps accounts at 3 (4 with Premium). The cap was
+    // purely client-side — the server does not limit accounts per install.
+    // 100 is effectively unlimited: every account needs its own phone number
+    // and SMS login, so no human adds 100 accounts. The array stays
+    // fixed-size, and the startup loops skip unactivated slots (see
+    // ApplicationLoader), so unused slots cost only a prefs read.
+    public final static int MAX_ACCOUNT_COUNT = 100;
 
     private final Object sync = new Object();
     private volatile boolean configLoaded;
@@ -123,7 +128,7 @@ public class UserConfig extends BaseController {
     }
 
     public static int getMaxAccountCount() {
-        return hasPremiumOnAccounts() ? 5 : 3;
+        return MAX_ACCOUNT_COUNT;
     }
 
     public int getNewMessageId() {

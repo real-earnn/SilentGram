@@ -14405,26 +14405,18 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     // SilentGram I15: add an account directly from the "My Accounts"
-    // strip's "+" tile — no trip to Settings. Same free-slot / premium
-    // limit rule as Settings' "Add Account" (UserInfoActivity).
+    // strip's "+" tile — no trip to Settings. SilentGram has no account
+    // limit: find the first free slot and open login for it.
     public void openSilentAddAccount() {
-        int freeAccounts = 0;
         Integer availableAccount = null;
         for (int a = UserConfig.MAX_ACCOUNT_COUNT - 1; a >= 0; a--) {
             if (!UserConfig.getInstance(a).isClientActivated()) {
-                freeAccounts++;
-                if (availableAccount == null) {
-                    availableAccount = a;
-                }
+                availableAccount = a;
+                break;
             }
         }
-        if (!UserConfig.hasPremiumOnAccounts()) {
-            freeAccounts -= (UserConfig.MAX_ACCOUNT_COUNT - UserConfig.MAX_ACCOUNT_DEFAULT_COUNT);
-        }
-        if (freeAccounts > 0 && availableAccount != null) {
+        if (availableAccount != null) {
             presentFragment(new LoginActivity(availableAccount));
-        } else if (!UserConfig.hasPremiumOnAccounts()) {
-            showDialog(new LimitReachedBottomSheet(this, getContext(), LimitReachedBottomSheet.TYPE_ACCOUNTS, currentAccount, null));
         }
     }
 
