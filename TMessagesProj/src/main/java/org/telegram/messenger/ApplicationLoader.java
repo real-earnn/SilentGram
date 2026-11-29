@@ -321,6 +321,12 @@ public class ApplicationLoader extends Application {
         // builds too) — starts here so the log covers the whole session
         // and a crash anywhere after this point leaves a trace on disk.
         SilentGramLog.ensureInit();
+        // SilentGram v2.0.42: if a previous session crashed and its fatal
+        // log was never exported (in-crash export failed, or the ring is
+        // from v2.0.41 which had no auto-export), export it NOW, before
+        // anything below can crash again — the log lands in
+        // Downloads/SilentGram/Logs/ with no tap, dodge or button needed.
+        SilentGramLog.exportPendingFatalLog();
 
         // SilentGram v2.0.28: AdMob Native Advanced ads (channels + bots, non-Premium only).
         // The SDK reads its App ID from the manifest meta-data; without it the app would crash here.

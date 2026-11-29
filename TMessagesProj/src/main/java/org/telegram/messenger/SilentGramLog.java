@@ -63,6 +63,18 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   same Downloads/SilentGram/ layout v2.0.40 used. Triggered from
  *   SilentDebugReport on the 5-second Chat Lock hold.
  *
+ * SilentGram v2.0.42: the export is now AUTOMATIC — no button, no
+ * Settings dodge, no long-press. The crash handler exports the ring to
+ * Downloads/SilentGram/Logs/ synchronously on the crashing thread,
+ * before the process dies, and marks the ring so it is not exported
+ * twice. If that export fails, the next launch retries it first thing
+ * from ApplicationLoader.onCreate (exportPendingFatalLog), before
+ * anything below can crash again. Reason: on the user's Note 10+ the
+ * v2.0.40/v2.0.41 crash fires within milliseconds of launch — faster
+ * than any tap, faster than a 150 ms auto-clicker — so a manual export
+ * gesture can never be reached. The log must already be in Downloads
+ * by the time the user looks.
+ *
  * Secrets: this class only forwards FileLog's own messages (which
  * already avoid tokens/passwords/phone numbers) and stack traces
  * (class/method names + line numbers, no data values). It never logs
@@ -286,6 +298,19 @@ public class SilentGramLog {
                 writeFatalSync(thread, throwable);
             } catch (Throwable ignored) {
             }
+            // SilentGram v2.0.42: the crash log exports itself to
+            // Downloads/SilentGram/Logs/ right here, synchronously on the
+            // crashing thread, before the process dies — no button, no
+            // Settings dodge, no long-press needed to reach it. If this
+            // export fails, no marker is written, so the next launch
+            // retries it from onCreate (exportPendingFatalLog).
+            try {
+                String exportedName = exportToDownloads();
+                if (exportedName != null) {
+                    appendMarkerLine("----- FATAL log exported to Downloads/SilentGram/Logs/" + exportedName + " -----");
+                }
+            } catch (Throwable ignored) {
+            }
             if (previous != null) {
                 try {
                     previous.uncaughtException(thread, throwable);
@@ -353,6 +378,93 @@ public class SilentGramLog {
     }
 
     /**
+     * SilentGram v2.0.42: called first thing from ApplicationLoader.onCreate
+     * (right after ensureInit, before anything that can crash). If the ring
+     * holds a FATAL block from a previous session that was never exported
+     * to Downloads (the in-crash export failed, or the ring comes from
+     * v2.0.41 which had no auto-export), export it now and mark it, so the
+     * log is already in Downloads/SilentGram/Logs/ even if this session
+     * crashes again a moment later. Never throws.
+     */
+    public static void exportPendingFatalLog() {
+        try {
+            ensureInit();
+            if (ringFile == null || !ringFile.exists()) {
+                return;
+            }
+            boolean unexported;
+            synchronized (fileLock) {
+                unexported = hasUnexportedFatalLocked();
+            }
+            if (!unexported) {
+                return;
+            }
+            String exportedName = exportToDownloads();
+            if (exportedName != null) {
+                appendMarkerLine("----- FATAL log exported to Downloads/SilentGram/Logs/" + exportedName + " -----");
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Holds fileLock. True when the ring has a FATAL block with no export
+     * marker after it. Note the marker line itself starts with
+     * "----- FATAL " too, so when the marker is the newest match both
+     * indices point at the same line and this correctly returns false.
+     */
+    private static boolean hasUnexportedFatalLocked() {
+        try {
+            if (ringFile == null || !ringFile.exists() || ringFile.length() == 0) {
+                return false;
+            }
+            byte[] bytes = new byte[(int) ringFile.length()];
+            try (FileInputStream in = new FileInputStream(ringFile)) {
+                int read = 0;
+                while (read < bytes.length) {
+                    int n = in.read(bytes, read, bytes.length - read);
+                    if (n < 0) {
+                        break;
+                    }
+                    read += n;
+                }
+                String content = new String(bytes, 0, read, StandardCharsets.UTF_8);
+                int lastFatal = content.lastIndexOf("----- FATAL ");
+                if (lastFatal < 0) {
+                    return false;
+                }
+                int lastExported = content.lastIndexOf("----- FATAL log exported");
+                return lastExported < lastFatal;
+            }
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** Appends one marker line to the ring (own short-lived stream, under fileLock). Never throws. */
+    private static void appendMarkerLine(String line) {
+        synchronized (fileLock) {
+            if (ringFile == null) {
+                return;
+            }
+            FileOutputStream out = null;
+            try {
+                out = new FileOutputStream(ringFile, true);
+                out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            } catch (Throwable ignored) {
+            } finally {
+                try {
+                    if (out != null) {
+                        out.close();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /**
      * Waits (up to ~1s) for the writer queue to drain, so an export
      * includes every line logged so far. Never holds fileLock (the
      * queued writes need it), so it cannot deadlock with the copy.
@@ -375,9 +487,12 @@ public class SilentGramLog {
      * Copies the ring file to Downloads/SilentGram/Logs/silentgram-log-
      * <timestamp>.txt (same Downloads/SilentGram/ layout v2.0.40 used for
      * media). Returns the saved file name on success, null on failure.
-     * Call from a background thread. A short header (app version, device,
-     * export time) is prepended so the log is self-describing; the ring
-     * content itself is copied verbatim.
+     * Synchronous and safe on any thread (crash handler thread, onCreate
+     * main thread, or a background thread): the copy is bounded by the
+     * 5 MB ring cap and drainQueue() caps at ~1s. The manual trigger from
+     * SilentDebugReport on the 5-second Chat Lock hold still works, but
+     * v2.0.42 no longer depends on it — the crash handler and
+     * exportPendingFatalLog() call this automatically.
      */
     public static String exportToDownloads() {
         ensureInit();
