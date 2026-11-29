@@ -150,13 +150,13 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     // upstream, and the native layer retries generic requests forever. A lost
     // response leaves the button spinner spinning forever — the waitingForCallback
     // key is only cleared by a response, an error, or a message edit. Retry
-    // every callback forever: 3s without a server ack, then cancel the
+    // every callback forever: 7s without a server ack, then cancel the
     // in-flight request and re-send, until the user cancels (chat closed,
     // message edited, logout) or the bot answers. The retry is only sent while
     // the request is provably un-acked (it never reached the server), so a
     // retried callback can never double-execute a bot action. Once acked, the
     // request stays pending until the bot answers — a slow bot is not cut.
-    private static final long BOT_CALLBACK_TIMEOUT_MS = 3000;
+    private static final long BOT_CALLBACK_TIMEOUT_MS = 7000;
 
     private static class BotCallbackState {
         TLObject request;

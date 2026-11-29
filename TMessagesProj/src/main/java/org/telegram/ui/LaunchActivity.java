@@ -277,6 +277,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     public static boolean isResumed;
     public static Runnable onResumeStaticCallback;
 
+    // SilentGram v2.0.42: invite-link retry timeout (checkChatInvite / importChatInvite) — same 7s unlimited pattern as UserNameResolver.
+    private static final long LINK_INVITE_TIMEOUT_MS = 7000;
+
     private static final String EXTRA_ACTION_TOKEN = "actions.fulfillment.extra.ACTION_TOKEN";
     public ArrayList<INavigationLayout> sheetFragmentsStack = new ArrayList<>();
 
@@ -5056,7 +5059,45 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             if (state == 0) {
                 final TLRPC.TL_messages_checkChatInvite req = new TLRPC.TL_messages_checkChatInvite();
                 req.hash = group;
-                requestId[0] = ConnectionsManager.getInstance(intentAccount).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+                // SilentGram v2.0.42: same 7s unlimited timeout+cancel+resend as
+                // UserNameResolver — a lost checkChatInvite response left the invite
+                // spinner spinning forever. Only an un-acked request is cut and
+                // re-sent (the quick ack cancels the timeout); a real server error
+                // still fails fast with the existing error UI. Cancelled from the
+                // progress dialog via cancelRunnable below.
+                final int[] inviteAttemptId = new int[]{0};
+                final boolean[] inviteCanceled = new boolean[]{false};
+                final Runnable[] inviteTimeoutRunnable = new Runnable[]{null};
+                final Runnable[] sendInviteRequest = new Runnable[]{null};
+                cancelRunnable = () -> {
+                    inviteCanceled[0] = true;
+                    if (inviteTimeoutRunnable[0] != null) {
+                        AndroidUtilities.cancelRunOnUIThread(inviteTimeoutRunnable[0]);
+                        inviteTimeoutRunnable[0] = null;
+                    }
+                };
+                sendInviteRequest[0] = () -> {
+                    if (inviteCanceled[0]) {
+                        return;
+                    }
+                    inviteAttemptId[0]++;
+                    final int inviteAttempt = inviteAttemptId[0];
+                    inviteTimeoutRunnable[0] = () -> {
+                        if (inviteCanceled[0] || inviteAttemptId[0] != inviteAttempt) {
+                            return;
+                        }
+                        FileLog.d("checkChatInvite timeout, retrying attempt=" + (inviteAttempt + 1));
+                        ConnectionsManager.getInstance(intentAccount).cancelRequest(requestId[0], true);
+                        sendInviteRequest[0].run();
+                    };
+                    requestId[0] = ConnectionsManager.getInstance(intentAccount).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+                    if (inviteCanceled[0] || inviteAttemptId[0] != inviteAttempt) {
+                        return;
+                    }
+                    if (inviteTimeoutRunnable[0] != null) {
+                        AndroidUtilities.cancelRunOnUIThread(inviteTimeoutRunnable[0]);
+                        inviteTimeoutRunnable[0] = null;
+                    }
                     if (!LaunchActivity.this.isFinishing()) {
                         boolean hideProgressDialog = true;
                         if (error == null && actionBarLayout != null) {
@@ -5160,11 +5201,57 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                             FileLog.e(e);
                         }
                     }
-                }), ConnectionsManager.RequestFlagFailOnServerErrors);
+                    }), () -> AndroidUtilities.runOnUIThread(() -> {
+                        if (inviteAttemptId[0] == inviteAttempt && inviteTimeoutRunnable[0] != null) {
+                            AndroidUtilities.cancelRunOnUIThread(inviteTimeoutRunnable[0]);
+                            inviteTimeoutRunnable[0] = null;
+                        }
+                    }), ConnectionsManager.RequestFlagFailOnServerErrors | ConnectionsManager.RequestFlagNeedQuickAck);
+                AndroidUtilities.runOnUIThread(inviteTimeoutRunnable[0], LINK_INVITE_TIMEOUT_MS);
+                };
+                sendInviteRequest[0].run();
             } else if (state == 1) {
                 TLRPC.TL_messages_importChatInvite req = new TLRPC.TL_messages_importChatInvite();
                 req.hash = group;
-                ConnectionsManager.getInstance(intentAccount).sendRequestTyped(req, null, (response, error) -> {
+                // SilentGram v2.0.42: same 7s unlimited timeout+cancel+resend as
+                // checkChatInvite above — a lost importChatInvite response left the
+                // join spinner spinning forever. Only an un-acked request is cut
+                // and re-sent; a real server error still fails fast. Uses plain
+                // sendRequest (not sendRequestTyped) because only sendRequest
+                // exposes the quick-ack delegate.
+                final int[] importAttemptId = new int[]{0};
+                final boolean[] importCanceled = new boolean[]{false};
+                final Runnable[] importTimeoutRunnable = new Runnable[]{null};
+                final Runnable[] sendImportRequest = new Runnable[]{null};
+                cancelRunnable = () -> {
+                    importCanceled[0] = true;
+                    if (importTimeoutRunnable[0] != null) {
+                        AndroidUtilities.cancelRunOnUIThread(importTimeoutRunnable[0]);
+                        importTimeoutRunnable[0] = null;
+                    }
+                };
+                sendImportRequest[0] = () -> {
+                    if (importCanceled[0]) {
+                        return;
+                    }
+                    importAttemptId[0]++;
+                    final int importAttempt = importAttemptId[0];
+                    importTimeoutRunnable[0] = () -> {
+                        if (importCanceled[0] || importAttemptId[0] != importAttempt) {
+                            return;
+                        }
+                        FileLog.d("importChatInvite timeout, retrying attempt=" + (importAttempt + 1));
+                        ConnectionsManager.getInstance(intentAccount).cancelRequest(requestId[0], true);
+                        sendImportRequest[0].run();
+                    };
+                    requestId[0] = ConnectionsManager.getInstance(intentAccount).sendRequest(req, (response, error) -> {
+                    if (importCanceled[0] || importAttemptId[0] != importAttempt) {
+                        return;
+                    }
+                    if (importTimeoutRunnable[0] != null) {
+                        AndroidUtilities.cancelRunOnUIThread(importTimeoutRunnable[0]);
+                        importTimeoutRunnable[0] = null;
+                    }
                     final TLRPC.Updates updates;
                     if (response instanceof TLRPC.TL_chatInviteJoinResultOk) {
                         updates = ((TLRPC.TL_chatInviteJoinResultOk) response).updates;
@@ -5220,7 +5307,15 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                             }
                         }
                     });
-                }, ConnectionsManager.RequestFlagFailOnServerErrors);
+                    }, () -> AndroidUtilities.runOnUIThread(() -> {
+                        if (importAttemptId[0] == importAttempt && importTimeoutRunnable[0] != null) {
+                            AndroidUtilities.cancelRunOnUIThread(importTimeoutRunnable[0]);
+                            importTimeoutRunnable[0] = null;
+                        }
+                    }), ConnectionsManager.RequestFlagFailOnServerErrors | ConnectionsManager.RequestFlagNeedQuickAck);
+                AndroidUtilities.runOnUIThread(importTimeoutRunnable[0], LINK_INVITE_TIMEOUT_MS);
+                };
+                sendImportRequest[0].run();
             }
         } else if (sticker != null) {
             if (!mainFragmentsStack.isEmpty()) {

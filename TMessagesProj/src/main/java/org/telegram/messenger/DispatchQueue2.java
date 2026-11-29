@@ -193,10 +193,42 @@ public class DispatchQueue2 extends Thread {
         return handler;
     }
 
+    // SilentGram v2.0.42: crash backstop. A corrupted Message (null or non-Runnable
+    // callback slot — seen in the v2.0.41 crash log as NPE / IncompatibleClassChangeError
+    // at Handler.handleCallback) used to kill the whole queue thread and the process.
+    // Drop just that message; any other exception still crashes, so real bugs stay loud.
+    private static class GuardedHandler extends Handler {
+        GuardedHandler(Looper looper, Handler.Callback callback) {
+            super(looper, callback);
+        }
+
+        @Override
+        public void dispatchMessage(Message msg) {
+            try {
+                super.dispatchMessage(msg);
+            } catch (Throwable t) {
+                StackTraceElement[] stack = t.getStackTrace();
+                boolean corruptCallback = stack.length > 0
+                        && "android.os.Handler".equals(stack[0].getClassName())
+                        && "handleCallback".equals(stack[0].getMethodName());
+                if (corruptCallback) {
+                    FileLog.e("SilentGram: dropped corrupt stageQueue message (bad callback)", t);
+                    return;
+                }
+                if (t instanceof RuntimeException) {
+                    throw (RuntimeException) t;
+                } else if (t instanceof Error) {
+                    throw (Error) t;
+                }
+                FileLog.e("SilentGram: dropped unexpected stageQueue exception", t);
+            }
+        }
+    }
+
     @Override
     public void run() {
         Looper.prepare();
-        final Handler h = new Handler(Looper.myLooper(), msg -> {
+        final Handler h = new GuardedHandler(Looper.myLooper(), msg -> {
             DispatchQueue2.this.handleMessage(msg);
             return true;
         });

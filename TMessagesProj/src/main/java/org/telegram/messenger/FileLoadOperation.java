@@ -13,8 +13,6 @@ import android.os.SystemClock;
 import org.telegram.messenger.utils.ImmutableByteArrayOutputStream;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.NativeByteBuffer;
-import org.telegram.tgnet.QuickAckDelegate;
-import org.telegram.tgnet.RequestDelegate;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.Vector;
@@ -124,17 +122,6 @@ public class FileLoadOperation {
         private boolean forceSmallChunk;
         public boolean cancelling, cancelled;
         public Runnable whenCancelled;
-        // SilentGram v2.0.36: per-chunk ack-watchdog state (see sendChunkRequest).
-        public TLObject chunkRequest;
-        public RequestDelegate chunkDelegate;
-        public int chunkFlags;
-        public int chunkDatacenterId;
-        public int chunkConnectionType;
-        public boolean chunkIsLast;
-        public int chunkAttempts;
-        public int chunkAttemptId;
-        public boolean chunkAcked;
-        public Runnable chunkTimeoutRunnable;
     }
 
     public static class Range {
@@ -269,16 +256,6 @@ public class FileLoadOperation {
     private RandomAccessFile fileReadStream;
     private byte[] cdnCheckBytes;
     private boolean requestingCdnOffsets;
-    // SilentGram v2.0.40: the CDN hash pre-request had no client-side timeout
-    // upstream — a lost getCdnFileHashes response stalled the whole download
-    // forever. Retry it forever: 3s without a response, then cancel the
-    // in-flight request and re-ask for the same offset, until the download is
-    // cancelled. A real server error still fails the download immediately.
-    private static final long CDN_OFFSETS_TIMEOUT_MS = 3000;
-    private int cdnOffsetsReqId;
-    private int cdnOffsetsAttemptId;
-    private long cdnOffsetsOffset;
-    private Runnable cdnOffsetsTimeoutRunnable;
 
     public final ArrayList<Integer> uiRequestTokens = new ArrayList<>();
     public ArrayList<RequestInfo> requestInfos;
@@ -1488,7 +1465,6 @@ public class FileLoadOperation {
                 RequestInfo requestInfo = requestInfos.get(a);
                 if (requestInfo.requestToken != 0) {
                     requestInfo.cancelling = true;
-                    cancelChunkTimeout(requestInfo);
                     if (fullyCancelled == null) {
                         requestInfo.cancelled = true;
                         FileLog.d("cancelRequests cancel " + requestInfo.requestToken);
@@ -1525,8 +1501,6 @@ public class FileLoadOperation {
     }
 
     private void cleanup() {
-        cancelAllChunkTimeouts();
-        cancelCdnOffsetsRequest();
         try {
             if (fileOutputStream != null) {
                 try {
@@ -1840,21 +1814,10 @@ public class FileLoadOperation {
             return;
         }
         requestingCdnOffsets = true;
-        cdnOffsetsOffset = offset;
-        sendCdnOffsetsRequest();
-    }
-
-    private void sendCdnOffsetsRequest() {
-        cdnOffsetsAttemptId++;
-        final int attemptId = cdnOffsetsAttemptId;
         TLRPC.TL_upload_getCdnFileHashes req = new TLRPC.TL_upload_getCdnFileHashes();
         req.file_token = cdnToken;
-        req.offset = cdnOffsetsOffset;
-        cdnOffsetsReqId = ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> {
-            if (cdnOffsetsAttemptId != attemptId || (state != stateDownloading && state != stateCancelling)) {
-                return;
-            }
-            cancelCdnOffsetsTimeout();
+        req.offset = offset;
+        ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> {
             if (error != null) {
                 onFail(false, 0);
             } else if (response instanceof Vector) {
@@ -1890,42 +1853,6 @@ public class FileLoadOperation {
                 }
             }
         }, null, null, 0, datacenterId, ConnectionsManager.ConnectionTypeGeneric, true);
-        scheduleCdnOffsetsTimeout(attemptId);
-    }
-
-    private void scheduleCdnOffsetsTimeout(final int attemptId) {
-        cancelCdnOffsetsTimeout();
-        cdnOffsetsTimeoutRunnable = () -> onCdnOffsetsTimeout(attemptId);
-        Utilities.stageQueue.postRunnable(cdnOffsetsTimeoutRunnable, CDN_OFFSETS_TIMEOUT_MS);
-    }
-
-    private void cancelCdnOffsetsTimeout() {
-        if (cdnOffsetsTimeoutRunnable != null) {
-            Utilities.stageQueue.cancelRunnable(cdnOffsetsTimeoutRunnable);
-            cdnOffsetsTimeoutRunnable = null;
-        }
-    }
-
-    private void cancelCdnOffsetsRequest() {
-        cancelCdnOffsetsTimeout();
-        if (cdnOffsetsReqId != 0) {
-            ConnectionsManager.getInstance(currentAccount).cancelRequest(cdnOffsetsReqId, true);
-            cdnOffsetsReqId = 0;
-        }
-        requestingCdnOffsets = false;
-    }
-
-    private void onCdnOffsetsTimeout(final int attemptId) {
-        if (cdnOffsetsAttemptId != attemptId || !requestingCdnOffsets) {
-            return;
-        }
-        if (state != stateDownloading) {
-            return;
-        }
-        FileLog.d("cdn offsets timeout, retrying offset=" + cdnOffsetsOffset);
-        ConnectionsManager.getInstance(currentAccount).cancelRequest(cdnOffsetsReqId, true);
-        cdnOffsetsReqId = 0;
-        sendCdnOffsetsRequest();
     }
 
     protected boolean processRequestResult(RequestInfo requestInfo, TLRPC.TL_error error) {
@@ -2281,7 +2208,6 @@ public class FileLoadOperation {
             }
             if (info.requestToken != 0) {
                 info.cancelling = true;
-                cancelChunkTimeout(info);
                 if (acceptChunksAfterCancel) {
                     cancelledRequestInfos.add(info);
                     info.whenCancelled = () -> {
@@ -2360,82 +2286,6 @@ public class FileLoadOperation {
             FileLog.d("debug_loading: " + cacheFileFinal.getName() + " file reference expired ");
         }
         FileRefController.getInstance(currentAccount).requestReference(parentObject, location, this, requestInfo);
-    }
-
-    // SilentGram v2.0.36: a chunk request has no client-side timeout upstream.
-    // The native layer retries download requests on connection events, but if the
-    // connection stays up with a lost response, the chunk waits forever and the
-    // loader spins before the download even starts. Retry every chunk forever:
-    // 3s without a server ack, then cancel the in-flight request and re-send
-    // the same chunk (same offset — the download resumes, never restarts),
-    // until the user cancels the download. The quick ack proves the server
-    // has the request, so an acked chunk is never cut — a long file on a slow
-    // link keeps downloading. Only a chunk with no ack at all is cut and
-    // re-sent.
-    private static final long CHUNK_TIMEOUT_MS = 3000;
-
-    private void sendChunkRequest(final RequestInfo requestInfo) {
-        requestInfo.chunkAttempts++;
-        requestInfo.chunkAttemptId++;
-        final int attemptId = requestInfo.chunkAttemptId;
-        QuickAckDelegate ackDelegate = () -> Utilities.stageQueue.postRunnable(() -> {
-            if (requestInfo.chunkAttemptId == attemptId) {
-                requestInfo.chunkAcked = true;
-                cancelChunkTimeout(requestInfo);
-            }
-        });
-        RequestDelegate attemptDelegate = (response, error) -> {
-            if (requestInfo.chunkAttemptId != attemptId) {
-                return;
-            }
-            requestInfo.chunkDelegate.run(response, error);
-        };
-        final int oldToken = requestInfo.requestToken;
-        requestInfo.requestToken = ConnectionsManager.getInstance(currentAccount).sendRequestSync(requestInfo.chunkRequest, attemptDelegate, ackDelegate, null, requestInfo.chunkFlags | ConnectionsManager.RequestFlagNeedQuickAck, requestInfo.chunkDatacenterId, requestInfo.chunkConnectionType, requestInfo.chunkIsLast);
-        if (oldToken != 0) {
-            final int oldTokenFinal = oldToken;
-            AndroidUtilities.runOnUIThread(() -> uiRequestTokens.remove((Integer) oldTokenFinal));
-        }
-        AndroidUtilities.runOnUIThread(() -> uiRequestTokens.add(requestInfo.requestToken));
-        scheduleChunkTimeout(requestInfo, attemptId);
-    }
-
-    private void scheduleChunkTimeout(final RequestInfo requestInfo, final int attemptId) {
-        cancelChunkTimeout(requestInfo);
-        requestInfo.chunkTimeoutRunnable = () -> onChunkTimeout(requestInfo, attemptId);
-        Utilities.stageQueue.postRunnable(requestInfo.chunkTimeoutRunnable, CHUNK_TIMEOUT_MS);
-    }
-
-    private void cancelChunkTimeout(RequestInfo requestInfo) {
-        if (requestInfo.chunkTimeoutRunnable != null) {
-            Utilities.stageQueue.cancelRunnable(requestInfo.chunkTimeoutRunnable);
-            requestInfo.chunkTimeoutRunnable = null;
-        }
-    }
-
-    private void cancelAllChunkTimeouts() {
-        if (requestInfos != null) {
-            for (int a = 0; a < requestInfos.size(); a++) {
-                cancelChunkTimeout(requestInfos.get(a));
-            }
-        }
-        if (delayedRequestInfos != null) {
-            for (int a = 0; a < delayedRequestInfos.size(); a++) {
-                cancelChunkTimeout(delayedRequestInfos.get(a));
-            }
-        }
-    }
-
-    private void onChunkTimeout(final RequestInfo requestInfo, final int attemptId) {
-        if (requestInfo.chunkAttemptId != attemptId || requestInfo.chunkAcked) {
-            return;
-        }
-        if (state != stateDownloading || !requestInfos.contains(requestInfo)) {
-            return;
-        }
-        FileLog.d("chunk timeout, retrying offset=" + requestInfo.offset + " attempt=" + (requestInfo.chunkAttempts + 1));
-        ConnectionsManager.getInstance(currentAccount).cancelRequest(requestInfo.requestToken, true);
-        sendChunkRequest(requestInfo);
     }
 
     protected void startDownloadRequest(int useConnectionType) {
@@ -2672,13 +2522,7 @@ public class FileLoadOperation {
             }
             flags |= ConnectionsManager.RequestFlagListenAfterCancel;
             int datacenterId = isCdn ? cdnDatacenterId : this.datacenterId;
-            requestInfo.chunkRequest = request;
-            requestInfo.chunkFlags = flags;
-            requestInfo.chunkDatacenterId = datacenterId;
-            requestInfo.chunkConnectionType = connectionType;
-            requestInfo.chunkIsLast = isLast;
-            RequestDelegate chunkDelegate = (response, error) -> {
-                cancelChunkTimeout(requestInfo);
+            final int requestToken = requestInfo.requestToken = ConnectionsManager.getInstance(currentAccount).sendRequestSync(request, (response, error) -> {
                 if (requestInfo.cancelled) {
                     FileLog.e("received chunk but definitely cancelled offset=" + requestInfo.offset + " size=" + requestInfo.chunkSize + " token=" + requestInfo.requestToken);
                     return;
@@ -2844,12 +2688,11 @@ public class FileLoadOperation {
                         requestInfo.whenCancelled.run();
                     }
                 }
-            };
-            requestInfo.chunkDelegate = chunkDelegate;
-            sendChunkRequest(requestInfo);
+            }, null, null, flags, datacenterId, connectionType, isLast);
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.d("debug_loading: " + cacheFileFinal.getName() + " dc=" + datacenterId + " send reqId " + requestInfo.requestToken + " offset=" + requestInfo.offset + " conType=" + connectionType + " priority=" + priority);
             }
+            AndroidUtilities.runOnUIThread(() -> uiRequestTokens.add(requestToken));
             requestsCount++;
             if (downloadRequestPacer != null) {
                 long now = SystemClock.uptimeMillis();

@@ -47488,27 +47488,18 @@ public class ChatActivity extends BaseFragment implements
                 if (cachedObject != null || err2 == null && res2 instanceof TLRPC.TL_boolTrue) {
                     open.run(cachedObject, selling);
                 } else {
-                    TLRPC.TL_contacts_resolveUsername req = new TLRPC.TL_contacts_resolveUsername();
-                    req.username = username;
-                    int reqId = getConnectionsManager().sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
-                        progress.end();
-
+                    // SilentGram v2.0.42: resolve through UserNameResolver so a lost
+                    // response retries (7s, unlimited) instead of hanging the preview.
+                    Runnable cancelResolve = getMessagesController().getUserNameResolver().resolve(username, peerId -> {
                         TLObject obj = null;
-                        if (res instanceof TLRPC.TL_contacts_resolvedPeer) {
-                            TLRPC.TL_contacts_resolvedPeer r = (TLRPC.TL_contacts_resolvedPeer) res;
-                            getMessagesController().putUsers(r.users, false);
-                            getMessagesController().putChats(r.chats, false);
-
-                            long did = DialogObject.getPeerDialogId(r.peer);
-                            if (did >= 0) {
-                                obj = getMessagesController().getUser(did);
-                            } else if (did < 0) {
-                                obj = getMessagesController().getChat(-did);
-                            }
+                        if (peerId != null) {
+                            obj = peerId >= 0 ? getMessagesController().getUser(peerId) : getMessagesController().getChat(-peerId);
                         }
                         open.run(obj, selling);
-                    }));
-                    progress.onCancel(() -> getConnectionsManager().cancelRequest(reqId, true));
+                    });
+                    if (cancelResolve != null) {
+                        progress.onCancel(cancelResolve);
+                    }
                     progress.init();
                 }
             }));
@@ -47518,27 +47509,18 @@ public class ChatActivity extends BaseFragment implements
             if (cachedObject != null) {
                 open.run(cachedObject, false);
             } else {
-                TLRPC.TL_contacts_resolveUsername req = new TLRPC.TL_contacts_resolveUsername();
-                req.username = username;
-                int reqId = getConnectionsManager().sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
-                    progress.end();
-
+                // SilentGram v2.0.42: resolve through UserNameResolver so a lost
+                // response retries (7s, unlimited) instead of hanging the preview.
+                Runnable cancelResolve = getMessagesController().getUserNameResolver().resolve(username, peerId -> {
                     TLObject obj = null;
-                    if (res instanceof TLRPC.TL_contacts_resolvedPeer) {
-                        TLRPC.TL_contacts_resolvedPeer r = (TLRPC.TL_contacts_resolvedPeer) res;
-                        getMessagesController().putUsers(r.users, false);
-                        getMessagesController().putChats(r.chats, false);
-
-                        long did = DialogObject.getPeerDialogId(r.peer);
-                        if (did >= 0) {
-                            obj = getMessagesController().getUser(did);
-                        } else if (did < 0) {
-                            obj = getMessagesController().getChat(-did);
-                        }
+                    if (peerId != null) {
+                        obj = peerId >= 0 ? getMessagesController().getUser(peerId) : getMessagesController().getChat(-peerId);
                     }
                     open.run(obj, false);
-                }));
-                progress.onCancel(() -> getConnectionsManager().cancelRequest(reqId, true));
+                });
+                if (cancelResolve != null) {
+                    progress.onCancel(cancelResolve);
+                }
                 progress.init();
             }
         }
