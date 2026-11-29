@@ -1,0 +1,444 @@
+package org.telegram.messenger;
+
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.util.Log;
+
+import org.telegram.messenger.time.FastDateFormat;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * SilentGram v2.0.41: always-on in-app log capture (release builds too).
+ *
+ * Why: v2.0.40 crashes 100% on open on the user's Note 10+ (Android 12)
+ * at "Connecting to Telegram" / account load, and the release build
+ * persists no crash stack trace — the uncaught-exception handler is
+ * only installed when BuildVars.LOGS_ENABLED (BuildVars static block),
+ * which is false in release unless the user enabled logs. There is no
+ * ADB route (the phone's charging port is dead), so the log must be
+ * captured in-app and exported from the app itself.
+ *
+ * Design:
+ * - Ring file: <app files dir>/silentgram-ring.log, file-backed (NOT
+ *   in-memory) so it survives a crash and the next app start. It lives
+ *   in the files dir, NOT the logs dir, so FileLog.cleanupLogs() (which
+ *   only cleans the logs dir, and only when the user clears logs from
+ *   Settings/Profile) can never delete it.
+ * - Every FileLog.d/e/w/fatal call also forwards here (see the hooks
+ *   in FileLog — placed BEFORE the LOGS_ENABLED early-return, so the
+ *   ring captures the app's own logs even in release). Writes go
+ *   through one serial DispatchQueue2 and are flushed after each
+ *   write. If the writer is backed up (>200 pending lines) new lines
+ *   are dropped rather than growing memory — the ring is a diagnostic
+ *   sample, and the fatal trace below is never dropped.
+ * - Cap: ~5 MB. When the file grows past it, the oldest ~1 MB is
+ *   dropped on the writer queue (in-place rewrite keeping the last
+ *   4 MB). The file is plain .txt, one timestamped line per entry.
+ * - Crash handler: installed in release regardless of LOGS_ENABLED
+ *   (installed from ApplicationLoader.onCreate via ensureInit, and
+ *   chained to whatever handler was already installed, so the app
+ *   still force-closes exactly as before — only the trace is now
+ *   persisted). The fatal stack trace is written SYNCHRONOUSLY on the
+ *   crashing thread (never via the queue, which may not drain after a
+ *   crash) before delegating to the previous handler.
+ * - Export: SilentGramLog.exportToDownloads() copies the ring to
+ *   Downloads/SilentGram/Logs/silentgram-log-<timestamp>.txt via
+ *   MediaStore (SDK >= 29) or a direct file write (SDK < 29) — the
+ *   same Downloads/SilentGram/ layout v2.0.40 used. Triggered from
+ *   SilentDebugReport on the 5-second Chat Lock hold.
+ *
+ * Secrets: this class only forwards FileLog's own messages (which
+ * already avoid tokens/passwords/phone numbers) and stack traces
+ * (class/method names + line numbers, no data values). It never logs
+ * a token, password, proxy secret or phone number itself. The ring
+ * file is in the app-private files dir; only the explicit export
+ * copies it to shared Downloads/, at the user's gesture.
+ *
+ * Limitations: this captures Java logs + Java uncaught exceptions.
+ * A native-code crash does not go through the Java uncaught-exception
+ * handler and is not captured here.
+ */
+public class SilentGramLog {
+
+    private static final String TAG = "SilentGramLog";
+    private static final String RING_NAME = "silentgram-ring.log";
+    private static final long MAX_RING_BYTES = 5L * 1024 * 1024; // 5 MB cap
+    private static final long KEEP_BYTES = 4L * 1024 * 1024;     // keep the last 4 MB after a trim
+    private static final int MAX_PENDING = 200;                  // drop lines if the writer is backed up
+    private static final int MAX_STACK_FRAMES = 10;              // frames kept per forwarded throwable
+    private static final int MAX_CAUSE_FRAMES = 5;
+
+    private static final Object fileLock = new Object();
+    private static volatile boolean initied;
+    private static volatile boolean initFailed;
+    private static volatile boolean crashHandlerInstalled;
+    private static File ringFile;
+    private static FileOutputStream ringStream;
+    private static DispatchQueue2 logQueue;
+    private static final AtomicInteger pending = new AtomicInteger();
+    private static final FastDateFormat dateFormat = FastDateFormat.getInstance("yyyy-MM-dd HH:mm:ss.SSS", Locale.US);
+
+    /** Idempotent. Safe to call from ApplicationLoader.onCreate and from any log() call. */
+    public static synchronized void ensureInit() {
+        if (initied || initFailed) {
+            return;
+        }
+        if (ApplicationLoader.applicationContext == null) {
+            return;
+        }
+        try {
+            File dir = ApplicationLoader.getFilesDirFixed();
+            if (dir == null) {
+                initFailed = true;
+                return;
+            }
+            ringFile = new File(dir, RING_NAME);
+            ringStream = new FileOutputStream(ringFile, true);
+            logQueue = new DispatchQueue2("sgLogQueue");
+            initied = true;
+            installCrashHandler();
+            log("I", "----- SilentGram log started " + dateFormat.format(System.currentTimeMillis())
+                    + " app=" + BuildVars.BUILD_VERSION_STRING
+                    + " device=" + Build.MODEL + " android=" + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ") -----");
+        } catch (Throwable e) {
+            Log.e(TAG, "init failed", e);
+            initFailed = true;
+            try {
+                if (ringStream != null) {
+                    ringStream.close();
+                }
+            } catch (Throwable ignored) {
+            }
+            ringStream = null;
+            ringFile = null;
+        }
+    }
+
+    /** The ring file, or null if logging is unavailable. Never throws. */
+    public static File getRingFile() {
+        ensureInit();
+        if (ringFile != null && ringFile.exists()) {
+            return ringFile;
+        }
+        return null;
+    }
+
+    public static void log(String level, String message) {
+        log(level, message, null);
+    }
+
+    public static void log(String level, String message, Throwable throwable) {
+        if (!initied) {
+            ensureInit();
+            if (!initied) {
+                return;
+            }
+        }
+        if (pending.incrementAndGet() > MAX_PENDING) {
+            pending.decrementAndGet();
+            return;
+        }
+        final String lvl = level;
+        final String msg = message;
+        final Throwable err = throwable;
+        boolean posted = logQueue.postRunnable(() -> {
+            try {
+                writeLine(lvl, msg, err);
+            } finally {
+                pending.decrementAndGet();
+            }
+        });
+        if (!posted) {
+            pending.decrementAndGet();
+        }
+    }
+
+    /** Runs only on the writer queue thread. Appends one entry and flushes. */
+    private static void writeLine(String level, String message, Throwable throwable) {
+        synchronized (fileLock) {
+            if (ringStream == null || ringFile == null) {
+                return;
+            }
+            try {
+                StringBuilder sb = new StringBuilder();
+                String ts = dateFormat.format(System.currentTimeMillis());
+                sb.append(ts).append(' ').append(level).append("/tmessages: ");
+                if (message != null) {
+                    sb.append(message);
+                } else if (throwable != null) {
+                    sb.append(throwable.toString());
+                } else {
+                    sb.append("(null)");
+                }
+                sb.append('\n');
+                if (throwable != null) {
+                    appendStack(sb, ts, level, throwable, MAX_STACK_FRAMES);
+                    Throwable cause = throwable.getCause();
+                    if (cause != null && cause != throwable) {
+                        sb.append(ts).append(' ').append(level).append("/tmessages: Caused by ").append(cause.toString()).append('\n');
+                        appendStack(sb, ts, level, cause, MAX_CAUSE_FRAMES);
+                    }
+                }
+                ringStream.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                ringStream.flush();
+                trimIfNeeded();
+            } catch (Throwable e) {
+                Log.e(TAG, "write failed", e);
+            }
+        }
+    }
+
+    private static void appendStack(StringBuilder sb, String ts, String level, Throwable throwable, int maxFrames) {
+        try {
+            StackTraceElement[] stack = throwable.getStackTrace();
+            if (stack == null) {
+                return;
+            }
+            int count = Math.min(stack.length, maxFrames);
+            for (int i = 0; i < count; i++) {
+                sb.append(ts).append(' ').append(level).append("/tmessages: \tat ").append(stack[i].toString()).append('\n');
+            }
+            if (stack.length > maxFrames) {
+                sb.append(ts).append(' ').append(level).append("/tmessages: \t... ").append(stack.length - maxFrames).append(" more\n");
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Runs only on the writer queue thread, holding fileLock. Drops the oldest ~1 MB once over the cap. */
+    private static void trimIfNeeded() {
+        try {
+            if (ringFile == null || ringStream == null || !ringFile.exists()) {
+                return;
+            }
+            if (ringFile.length() <= MAX_RING_BYTES) {
+                return;
+            }
+            try {
+                ringStream.close();
+            } catch (Throwable ignored) {
+            }
+            ringStream = null;
+            try (RandomAccessFile raf = new RandomAccessFile(ringFile, "rw")) {
+                long len = raf.length();
+                if (len > MAX_RING_BYTES) {
+                    long keep = Math.min(KEEP_BYTES, len);
+                    byte[] tail = new byte[(int) keep];
+                    raf.seek(len - keep);
+                    int read = 0;
+                    while (read < keep) {
+                        int n = raf.read(tail, read, (int) (keep - read));
+                        if (n < 0) {
+                            break;
+                        }
+                        read += n;
+                    }
+                    raf.setLength(0);
+                    raf.seek(0);
+                    String header = "----- log trimmed " + dateFormat.format(System.currentTimeMillis()) + ", oldest lines dropped -----\n";
+                    raf.write(header.getBytes(StandardCharsets.UTF_8));
+                    raf.write(tail, 0, read);
+                }
+            }
+            ringStream = new FileOutputStream(ringFile, true);
+        } catch (Throwable e) {
+            Log.e(TAG, "trim failed", e);
+            try {
+                if (ringStream == null && ringFile != null) {
+                    ringStream = new FileOutputStream(ringFile, true);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * Installs the uncaught-exception handler in release builds too,
+     * chained to whatever handler was already installed (BuildVars'
+     * LOGS_ENABLED handler, if any, and ultimately the system handler),
+     * so the app still force-closes exactly as before — only the fatal
+     * stack trace is now persisted first.
+     */
+    private static synchronized void installCrashHandler() {
+        if (crashHandlerInstalled) {
+            return;
+        }
+        crashHandlerInstalled = true;
+        final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
+            try {
+                writeFatalSync(thread, throwable);
+            } catch (Throwable ignored) {
+            }
+            if (previous != null) {
+                try {
+                    previous.uncaughtException(thread, throwable);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    /** Synchronous, on the crashing thread. Never uses the writer queue (it may not drain after a crash). */
+    private static void writeFatalSync(Thread thread, Throwable throwable) {
+        if (throwable == null) {
+            return;
+        }
+        ensureInit();
+        if (ringFile == null) {
+            return;
+        }
+        synchronized (fileLock) {
+            FileOutputStream out = null;
+            try {
+                StringBuilder sb = new StringBuilder();
+                String ts = dateFormat.format(System.currentTimeMillis());
+                sb.append("----- FATAL ").append(ts)
+                        .append(" thread=").append(thread != null ? thread.getName() : "?")
+                        .append(" app=").append(BuildVars.BUILD_VERSION_STRING)
+                        .append(" device=").append(Build.MODEL)
+                        .append(" android=").append(Build.VERSION.RELEASE)
+                        .append(" (API ").append(Build.VERSION.SDK_INT).append(") -----\n");
+                sb.append(throwable.toString()).append('\n');
+                appendStackFull(sb, throwable);
+                Throwable cause = throwable.getCause();
+                while (cause != null && cause != throwable) {
+                    sb.append("Caused by ").append(cause.toString()).append('\n');
+                    appendStackFull(sb, cause);
+                    cause = cause.getCause();
+                }
+                sb.append("----- end FATAL -----\n");
+                out = new FileOutputStream(ringFile, true);
+                out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            } catch (Throwable ignored) {
+            } finally {
+                try {
+                    if (out != null) {
+                        out.close();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static void appendStackFull(StringBuilder sb, Throwable throwable) {
+        try {
+            StackTraceElement[] stack = throwable.getStackTrace();
+            if (stack == null) {
+                return;
+            }
+            for (StackTraceElement element : stack) {
+                sb.append("\tat ").append(element.toString()).append('\n');
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Waits (up to ~1s) for the writer queue to drain, so an export
+     * includes every line logged so far. Never holds fileLock (the
+     * queued writes need it), so it cannot deadlock with the copy.
+     */
+    private static void drainQueue() {
+        try {
+            if (logQueue == null) {
+                return;
+            }
+            CountDownLatch latch = new CountDownLatch(1);
+            boolean posted = logQueue.postRunnable(latch::countDown);
+            if (posted) {
+                latch.await(1, TimeUnit.SECONDS);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Copies the ring file to Downloads/SilentGram/Logs/silentgram-log-
+     * <timestamp>.txt (same Downloads/SilentGram/ layout v2.0.40 used for
+     * media). Returns the saved file name on success, null on failure.
+     * Call from a background thread. A short header (app version, device,
+     * export time) is prepended so the log is self-describing; the ring
+     * content itself is copied verbatim.
+     */
+    public static String exportToDownloads() {
+        ensureInit();
+        File source = getRingFile();
+        if (source == null || !source.exists()) {
+            return null;
+        }
+        drainQueue();
+        if (source.length() == 0) {
+            return null;
+        }
+        String name = "silentgram-log-" + new SimpleDateFormat("yyyy_MM_dd_HH_mm_ss", Locale.US).format(new Date()) + ".txt";
+        String header = "SilentGram full log — app " + BuildVars.BUILD_VERSION_STRING
+                + ", device " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")"
+                + ", exported " + dateFormat.format(System.currentTimeMillis()) + "\n\n";
+        synchronized (fileLock) {
+            try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ContentValues values = new ContentValues();
+                    File dirDest = new File(Environment.DIRECTORY_DOWNLOADS, "SilentGram/Logs");
+                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, dirDest + File.separator);
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                    values.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+                    ContentResolver resolver = ApplicationLoader.applicationContext.getContentResolver();
+                    Uri dstUri = resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+                    if (dstUri == null) {
+                        return null;
+                    }
+                    OutputStream out = resolver.openOutputStream(dstUri);
+                    if (out == null) {
+                        try {
+                            resolver.delete(dstUri, null, null);
+                        } catch (Throwable ignored) {
+                        }
+                        return null;
+                    }
+                    try (FileInputStream in = new FileInputStream(source)) {
+                        out.write(header.getBytes(StandardCharsets.UTF_8));
+                        AndroidUtilities.copyFile(in, out);
+                    } finally {
+                        try {
+                            out.close();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    return name;
+                } else {
+                    File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SilentGram/Logs");
+                    dir.mkdirs();
+                    File dest = new File(dir, name);
+                    try (FileOutputStream out = new FileOutputStream(dest);
+                         FileInputStream in = new FileInputStream(source)) {
+                        out.write(header.getBytes(StandardCharsets.UTF_8));
+                        AndroidUtilities.copyFile(in, out);
+                    }
+                    return name;
+                }
+            } catch (Throwable e) {
+                Log.e(TAG, "export failed", e);
+                return null;
+            }
+        }
+    }
+}

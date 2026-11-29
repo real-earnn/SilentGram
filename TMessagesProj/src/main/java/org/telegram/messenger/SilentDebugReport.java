@@ -19,6 +19,7 @@ import org.json.JSONObject;
 import org.telegram.messenger.voip.VoIPService;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.ProxyListActivity;
 
 import java.io.File;
@@ -44,6 +45,13 @@ import java.util.Locale;
  * numbers, or any other credential. Proxy rows carry address:port only
  * — the MTProto secrets are never read here. The call relay is reported
  * as host:port only (its username/password are never read).
+ *
+ * SilentGram v2.0.41: the same 5-second hold ALSO exports the full
+ * in-app log (SilentGramLog ring, captured continuously from app
+ * start, including the fatal stack trace if the app crashed) to
+ * Downloads/SilentGram/Logs/silentgram-log-&lt;timestamp&gt;.txt, and
+ * shows a Bulletin with the save path. The JSON report dialog above
+ * is unchanged.
  */
 public class SilentDebugReport {
 
@@ -115,12 +123,15 @@ public class SilentDebugReport {
 
     /**
      * Build the report off the UI thread (live in-memory state only)
-     * and show the dialog on the UI thread.
+     * and show the dialog on the UI thread. The same hold also exports
+     * the full in-app log (v2.0.41) — independent of the JSON report,
+     * so the log is saved even if building the report fails.
      */
     public static void showDebugReport(final Activity activity, final int account) {
         if (activity == null) {
             return;
         }
+        exportFullLog(activity);
         new Thread(() -> {
             final String report;
             try {
@@ -140,6 +151,41 @@ public class SilentDebugReport {
                 }
             });
         }, "silent-debug-report").start();
+    }
+
+    /**
+     * SilentGram v2.0.41: export the full in-app log (the SilentGramLog
+     * ring — captured continuously from app start, including the fatal
+     * stack trace of a crash) to Downloads/SilentGram/Logs/, and show a
+     * Bulletin confirming the save path. Runs on a background thread;
+     * the JSON report dialog is unaffected.
+     */
+    private static void exportFullLog(final Activity activity) {
+        if (activity == null) {
+            return;
+        }
+        new Thread(() -> {
+            String savedName = null;
+            try {
+                savedName = SilentGramLog.exportToDownloads();
+            } catch (Throwable e) {
+                FileLog.e(e);
+            }
+            final String name = savedName;
+            AndroidUtilities.runOnUIThread(() -> {
+                try {
+                    if (activity.isFinishing()) {
+                        return;
+                    }
+                    if (name != null) {
+                        BulletinFactory.global().createSimpleBulletin(R.drawable.msg_saved, "Full log saved to Downloads/SilentGram/Logs/" + name).show();
+                    } else {
+                        BulletinFactory.global().createErrorBulletin("Could not save full log").show();
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        }, "silentgram-log-export").start();
     }
 
     /** The whole report as one pretty-printed JSON object. */
