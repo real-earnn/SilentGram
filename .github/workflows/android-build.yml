@@ -108,8 +108,8 @@ jobs:
           chmod +x gradlew
           ./gradlew :TMessagesProj:externalNativeBuildRelease -PSILENT_ABI=${{ matrix.abi }} --stacktrace
           mkdir -p "prebuilt-native/${{ matrix.abi }}"
-          LIB_MSG=$(find TMessagesProj/build/intermediates/cxx/Release -path "*/obj/${{ matrix.abi }}/libtmessages.49.so" | head -1)
-          LIB_TW=$(find TMessagesProj/build/intermediates/cxx/Release -path "*/obj/${{ matrix.abi }}/libtwidget.so" | head -1)
+          LIB_MSG=$(find TMessagesProj/build/intermediates/cxx -path "*/obj/${{ matrix.abi }}/libtmessages.49.so" | head -1)
+          LIB_TW=$(find TMessagesProj/build/intermediates/cxx -path "*/obj/${{ matrix.abi }}/libtwidget.so" | head -1)
           if [ -z "$LIB_MSG" ] || [ -z "$LIB_TW" ]; then
             echo "::error::Missing compiled native libraries for ${{ matrix.abi }}"
             find TMessagesProj/build/intermediates/cxx -name "*.so" || true
