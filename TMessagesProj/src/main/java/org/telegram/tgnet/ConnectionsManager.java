@@ -864,7 +864,7 @@ public class ConnectionsManager extends BaseController {
                     FileLog.d(String.format("java received unknown constructor 0x%x", constructor));
                 }
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             FileLog.e(e);
         }
     }
