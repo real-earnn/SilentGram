@@ -120,14 +120,18 @@ dependencies {
 
 android {
     def pushRelay = System.getenv("SILENT_PUSH_RELAY") ?: getProps("SILENT_PUSH_RELAY") ?: ""
+    def silentSkipNative = project.hasProperty("SILENT_SKIP_NATIVE") && project.property("SILENT_SKIP_NATIVE").toString() == "true"
+    def silentAbi = project.hasProperty("SILENT_ABI") ? project.property("SILENT_ABI").toString().trim() : ""
     compileSdkVersion 36
     buildToolsVersion '36.0.0'
     ndkVersion "27.2.12479018"
 
 
-    externalNativeBuild {
-        cmake {
-            path 'jni/CMakeLists.txt'
+    if (!silentSkipNative) {
+        externalNativeBuild {
+            cmake {
+                path 'jni/CMakeLists.txt'
+            }
         }
     }
 
@@ -159,19 +163,24 @@ android {
 
         buildConfigField "String", "SILENT_PUSH_RELAY", "\"" + pushRelay + "\""
 
-        externalNativeBuild {
-            cmake {
-                version '3.22.1'
-                // ccache (CI): reuse already-compiled C++ objects between runs so a
-                // small fix rebuilds in minutes instead of an hour. The workflow
-                // installs ccache and caches ~/.ccache. Only enabled when ccache
-                // is installed, so local builds without it are unaffected.
-                def cmakeArgs = ['-DANDROID_STL=c++_static', '-DANDROID_PLATFORM=android-23']
-                if (new File('/usr/bin/ccache').exists() || new File('/usr/local/bin/ccache').exists()) {
-                    cmakeArgs += ['-DCMAKE_C_COMPILER_LAUNCHER=ccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=ccache']
+        if (!silentSkipNative) {
+            if (!silentAbi.isEmpty()) {
+                ndk {
+                    abiFilters silentAbi
                 }
-                arguments(*cmakeArgs) //, '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON'
-                targets 'tmessages.49', 'twidget'
+            }
+            externalNativeBuild {
+                cmake {
+                    version '3.22.1'
+                    // ccache (CI): reuse already-compiled C++ objects between runs.
+                    // The workflow installs ccache and caches /home/runner/.cache/ccache.
+                    def cmakeArgs = ['-DANDROID_STL=c++_static', '-DANDROID_PLATFORM=android-23']
+                    if (new File('/usr/bin/ccache').exists() || new File('/usr/local/bin/ccache').exists()) {
+                        cmakeArgs += ['-DCMAKE_C_COMPILER_LAUNCHER=ccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=ccache']
+                    }
+                    arguments(*cmakeArgs) //, '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON'
+                    targets 'tmessages.49', 'twidget'
+                }
             }
         }
     }

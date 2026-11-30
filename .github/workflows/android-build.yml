@@ -1,10 +1,19 @@
-name: Build SilentGram (AAB + APK)
+name: Build SilentGram (AAB)
 
-# Builds the release AAB and APK and attaches both to a GitHub Release.
-# Runs on every push to master and on manual dispatch.
-# NOTE: the build signs with the production keystore (silent_production)
-# from GitHub Secrets — see the "Sign APK + AAB" step. If the secrets are
-# not set yet, it falls back to a debug keystore (test build only).
+# Fast parallel AAB-only build pipeline:
+#   1. build-native (4 parallel runners, 1 per ABI):
+#      - Restores cached compiled .so libraries keyed by the exact git tree hash
+#        of TMessagesProj/jni + .gitmodules + TMessagesProj/build.gradle.
+#      - On a cache HIT (every Java/UI-only commit): finishes in ~20 seconds!
+#      - On a cache MISS (native/submodule change): compiles only 1 ABI per
+#        runner in parallel with real ccache (/home/runner/.cache/ccache) in
+#        ~15-20 minutes instead of ~80 minutes serially.
+#   2. build-aab:
+#      - Downloads all 4 ABIs' .so libraries into TMessagesProj/src/main/jniLibs/
+#      - Builds ONLY :TMessagesProj_App:bundleAfatRelease (AAB only, no APK!)
+#      - Verifies all 4 ABIs + both .so libs exist in the AAB
+#      - Signs with the production keystore, publishes Release + bumps version +
+#        uploads to Google Play internal track (on master only).
 
 on:
   push:
@@ -15,27 +24,153 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  build-native:
+    name: Native (${{ matrix.abi }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86, x86_64]
+    env:
+      CCACHE_DIR: /home/runner/.cache/ccache
     steps:
-      - name: Checkout
+      - name: Checkout (main repo)
         uses: actions/checkout@v4
         with:
-          # Telegram needs its git submodules (ffmpeg, td, media, ...).
-          submodules: recursive
+          submodules: false
 
-      # SilentGram versioning: version.properties holds the NEXT version to
-      # use. versionCode +1 and versionName patch +1 on every build, so each
-      # build gets a unique tag (no more "release already exists" failures)
-      # and Play Store always sees a higher versionCode.
+      - name: Compute native source hash
+        id: jni
+        run: |
+          JNI_TREE=$(git rev-parse HEAD:TMessagesProj/jni)
+          EXTRA=$(sha256sum .gitmodules TMessagesProj/build.gradle | sha256sum | cut -d' ' -f1)
+          KEY="${JNI_TREE:0:16}-${EXTRA:0:12}"
+          echo "hash=$KEY" >> "$GITHUB_OUTPUT"
+          echo "Native cache hash for ${{ matrix.abi }}: $KEY"
+
+      - name: Restore prebuilt .so cache (${{ matrix.abi }})
+        id: so-cache
+        uses: actions/cache@v4
+        with:
+          path: prebuilt-native/${{ matrix.abi }}
+          key: native-so-v1-${{ matrix.abi }}-${{ steps.jni.outputs.hash }}
+
+      - name: Checkout submodules (only on native cache miss)
+        if: steps.so-cache.outputs.cache-hit != 'true'
+        run: |
+          git submodule sync --recursive
+          git submodule update --init --recursive
+
+      - name: Set up JDK 17
+        if: steps.so-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        if: steps.so-cache.outputs.cache-hit != 'true'
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Restore ccache (${{ matrix.abi }})
+        if: steps.so-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.cache/ccache
+          key: ccache-v2-${{ matrix.abi }}-${{ github.sha }}
+          restore-keys: |
+            ccache-v2-${{ matrix.abi }}-
+
+      - name: Install ccache
+        if: steps.so-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ccache
+          mkdir -p "$CCACHE_DIR"
+          ccache --max-size=2G
+          ccache --set-config=compression=true
+          ccache --set-config=hash_dir=false
+          ccache --set-config=sloppiness=pch_defines,time_macros,include_file_mtime,include_file_ctime
+          ccache --zero-stats
+          echo "ccache dir: $(ccache --get-config cache_dir)"
+
+      - name: Install SDK 36 + NDK 27.2.12479018
+        if: steps.so-cache.outputs.cache-hit != 'true'
+        run: |
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+
+      - name: Build native libs (${{ matrix.abi }})
+        if: steps.so-cache.outputs.cache-hit != 'true'
+        run: |
+          chmod +x gradlew
+          ./gradlew :TMessagesProj:externalNativeBuildRelease -PSILENT_ABI=${{ matrix.abi }} --stacktrace
+          mkdir -p "prebuilt-native/${{ matrix.abi }}"
+          LIB_MSG=$(find TMessagesProj/build/intermediates/cxx/Release -path "*/obj/${{ matrix.abi }}/libtmessages.49.so" | head -1)
+          LIB_TW=$(find TMessagesProj/build/intermediates/cxx/Release -path "*/obj/${{ matrix.abi }}/libtwidget.so" | head -1)
+          if [ -z "$LIB_MSG" ] || [ -z "$LIB_TW" ]; then
+            echo "::error::Missing compiled native libraries for ${{ matrix.abi }}"
+            find TMessagesProj/build/intermediates/cxx -name "*.so" || true
+            exit 1
+          fi
+          cp "$LIB_MSG" "$LIB_TW" "prebuilt-native/${{ matrix.abi }}/"
+          ls -lh "prebuilt-native/${{ matrix.abi }}/"
+
+      - name: Show ccache stats
+        if: steps.so-cache.outputs.cache-hit != 'true'
+        run: ccache --show-stats || true
+
+      - name: Upload native .so artifact (${{ matrix.abi }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.abi }}
+          path: prebuilt-native/${{ matrix.abi }}/*.so
+          if-no-files-found: error
+          retention-days: 1
+
+  build-aab:
+    name: Build & Publish AAB
+    needs: build-native
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (main repo + Java submodules only)
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Init Java/Gradle submodules
+        run: |
+          git submodule sync
+          git submodule update --init TMessagesProj_Modules/media TMessagesProj/lib/jlatexmath
+
       - name: Read next version
         id: version
         run: |
           CODE=$(grep '^VERSION_CODE=' version.properties | cut -d= -f2)
           NAME=$(grep '^VERSION_NAME=' version.properties | cut -d= -f2)
-          echo "code=$CODE" >> $GITHUB_OUTPUT
-          echo "name=$NAME" >> $GITHUB_OUTPUT
-          echo "Building SilentGram v$NAME ($CODE)"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "Building SilentGram AAB v$NAME ($CODE)"
+
+      - name: Download compiled native libraries (all 4 ABIs)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: /tmp/native-libs
+
+      - name: Place native .so libs into jniLibs and verify
+        run: |
+          for ABI in arm64-v8a armeabi-v7a x86 x86_64; do
+            mkdir -p "TMessagesProj/src/main/jniLibs/$ABI"
+            cp "/tmp/native-libs/native-$ABI/"*.so "TMessagesProj/src/main/jniLibs/$ABI/"
+            if [ ! -s "TMessagesProj/src/main/jniLibs/$ABI/libtmessages.49.so" ] || [ ! -s "TMessagesProj/src/main/jniLibs/$ABI/libtwidget.so" ]; then
+              echo "::error::Missing .so files for $ABI"
+              exit 1
+            fi
+          done
+          ls -lh TMessagesProj/src/main/jniLibs/*/*.so
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -43,64 +178,28 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # Caching: without it every run recompiles all of Telegram's native
-      # C++ (ffmpeg, webrtc, tgcalls, td, ...) from scratch — ~1 hour.
-      # With it, a small fix rebuilds in ~10-15 minutes.
-      - name: Set up Gradle (cache dependencies + build outputs)
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v3
 
-      - name: Restore ccache (native C++ object cache)
-        uses: actions/cache@v4
-        with:
-          path: ~/.ccache
-          # Unique key per commit so the updated cache is saved at the end
-          # of the run; restore-keys falls back to the newest previous one.
-          key: ccache-${{ runner.os }}-${{ github.sha }}
-          restore-keys: |
-            ccache-${{ runner.os }}-
-
-      - name: Install ccache
+      - name: Install SDK 36 + NDK 27.2.12479018 (for stripDebugSymbols)
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ccache
-          ccache --max-size=4G
-          ccache --set-config=compression=true
-          ccache --zero-stats
-          echo "ccache dir: $(ccache --get-config cache_dir)"
-
-      - name: Install SDK 36 + NDK 27.2.12479018 (preinstalled SDK)
-        run: |
-          # ubuntu-latest already has the Android SDK preinstalled ($ANDROID_HOME).
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          # Accept licenses non-interactively, then install what Telegram needs.
           yes | "$SDKMANAGER" --licenses || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Build release APK + AAB
+      - name: Build release AAB (afatRelease only, no APK)
         env:
           SILENT_PUSH_RELAY: https://silentgram-push.marslansalfias.workers.dev
-        # TMessagesProj is a LIBRARY — the app lives in TMessagesProj_App
-        # (Play Store build, applicationId comes from APP_PACKAGE).
-        # -PAPP_VERSION_CODE/NAME override gradle.properties for this build.
-        run: ./gradlew :TMessagesProj_App:assembleRelease :TMessagesProj_App:bundleRelease -PAPP_VERSION_CODE=${{ steps.version.outputs.code }} -PAPP_VERSION_NAME=${{ steps.version.outputs.name }} --stacktrace
+        run: |
+          chmod +x gradlew
+          ./gradlew :TMessagesProj_App:bundleAfatRelease \
+            -PSILENT_SKIP_NATIVE=true \
+            -PAPP_VERSION_CODE=${{ steps.version.outputs.code }} \
+            -PAPP_VERSION_NAME=${{ steps.version.outputs.name }} \
+            --stacktrace
 
-      - name: Show ccache stats (did the native cache hit?)
-        run: ccache --show-stats || true
-
-      # NOTE: the release keystore is the SAME production keystore used by
-      # our other apps (silent_production.keystore). It lives ONLY in GitHub
-      # Secrets (this repo is public — the keystore + passwords must NEVER be
-      # committed). Required secrets:
-      #   SIGNING_KEYSTORE_BASE64 — base64 of silent_production.keystore
-      #   SIGNING_STORE_PASSWORD, SIGNING_KEY_PASSWORD, SIGNING_KEY_ALIAS
-      # If the secrets are not set yet, the build falls back to a throwaway
-      # debug keystore so it still produces an installable APK for testing.
-      - name: Sign APK + AAB (production keystore from Secrets)
+      - name: Sign AAB (production keystore from Secrets) and verify all 4 ABIs
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
@@ -113,9 +212,9 @@ jobs:
             KS_ALIAS="$SIGNING_KEY_ALIAS"
             KS_STORE_PASS="$SIGNING_STORE_PASSWORD"
             KS_KEY_PASS="$SIGNING_KEY_PASSWORD"
-            echo "Signing with the production keystore."
+            echo "Signing AAB with the production keystore."
           else
-            echo "::warning::SIGNING_KEYSTORE_BASE64 is not set — falling back to a debug keystore (test build only)."
+            echo "::warning::SIGNING_KEYSTORE_BASE64 is not set — falling back to a debug keystore."
             keytool -genkeypair -v -keystore /tmp/debug.keystore \
               -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
               -storepass android -keypass android \
@@ -125,35 +224,19 @@ jobs:
             KS_STORE_PASS=android
             KS_KEY_PASS=android
           fi
-          # Telegram builds the "afat" flavor, so outputs live under
-          # apk/afat/release and bundle/afatRelease (not apk/release).
-          APK=$(find TMessagesProj_App/build/outputs/apk/afat/release -name "*.apk" | head -1)
           AAB=$(find TMessagesProj_App/build/outputs/bundle/afatRelease -name "*.aab" | head -1)
-          echo "APK=$APK" >> $GITHUB_ENV
-          echo "AAB=$AAB" >> $GITHUB_ENV
-          echo "Found APK: $APK"
           echo "Found AAB: $AAB"
-          # Sign the APK (zipalign + apksigner).
-          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
-          "$BUILD_TOOLS/zipalign" -f 4 "$APK" /tmp/SilentGram-aligned.apk
-          "$BUILD_TOOLS/apksigner" sign --ks "$KS" \
-            --ks-key-alias "$KS_ALIAS" \
-            --ks-pass "pass:$KS_STORE_PASS" --key-pass "pass:$KS_KEY_PASS" \
-            --out /tmp/SilentGram-release.apk /tmp/SilentGram-aligned.apk
-          "$BUILD_TOOLS/apksigner" verify /tmp/SilentGram-release.apk
-          # Sign the AAB with jarsigner (NOT apksigner: apksigner only signs
-          # APKs — it fails on an AAB with "Missing AndroidManifest.xml",
-          # which is exactly how Batch O (v2.0.7) failed after a 48-min build).
-          # Gradle's bundleRelease already signed the AAB with Telegram's
-          # cert, and jarsigner ADDS a signature instead of replacing it, so
-          # strip the old signature first — otherwise Play rejects the bundle
-          # ("more than 1 certificate chain", as v2.0.6 was).
+          # Verify all 4 ABIs are packaged inside the AAB before signing.
+          for ABI in arm64-v8a armeabi-v7a x86 x86_64; do
+            unzip -l "$AAB" | grep -q "base/lib/$ABI/libtmessages.49.so" || { echo "::error::AAB missing $ABI libtmessages.49.so"; exit 1; }
+            unzip -l "$AAB" | grep -q "base/lib/$ABI/libtwidget.so" || { echo "::error::AAB missing $ABI libtwidget.so"; exit 1; }
+          done
+          echo "Verified all 4 ABIs present in AAB!"
+          # Strip Gradle's default signature before signing with production keystore.
           zip -d "$AAB" "META-INF/*" || true
           jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
             -keystore "$KS" -storepass "$KS_STORE_PASS" -keypass "$KS_KEY_PASS" \
             "$AAB" "$KS_ALIAS"
-          # The AAB must carry exactly ONE signature chain (ours) — fail the
-          # build here instead of letting Play reject it after a 50-min build.
           jarsigner -verify "$AAB"
           RSA_COUNT=$(unzip -l "$AAB" | grep -c '\.RSA$' || true)
           if [ "$RSA_COUNT" -ne 1 ]; then
@@ -161,22 +244,18 @@ jobs:
             exit 1
           fi
           cp "$AAB" /tmp/SilentGram-release.aab
-          ls -lh /tmp/SilentGram-release.apk /tmp/SilentGram-release.aab
+          ls -lh /tmp/SilentGram-release.aab
 
-      # Safety net: even if the Release step below fails, the APK + AAB are
-      # always kept as workflow artifacts, so a good build is never lost.
-      - name: Upload APK + AAB as artifacts (fallback)
+      - name: Upload AAB as workflow artifact (fallback)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: SilentGram-v${{ steps.version.outputs.name }}-${{ steps.version.outputs.code }}
-          path: |
-            /tmp/SilentGram-release.apk
-            /tmp/SilentGram-release.aab
+          path: /tmp/SilentGram-release.aab
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Create Release (AAB + APK)
+      - name: Create Release (AAB)
         if: github.ref == 'refs/heads/master'
         uses: softprops/action-gh-release@v2
         with:
@@ -184,19 +263,11 @@ jobs:
           name: SilentGram v${{ steps.version.outputs.name }} (${{ steps.version.outputs.code }})
           body: |
             SilentGram v${{ steps.version.outputs.name }} (version code ${{ steps.version.outputs.code }})
-            - Auto proxy in the background (parallel check, fastest wins)
-            - First-login folders (Bots / Users / Groups / Channels)
-            - Message menu: Forward Without Quoting, Schedule Download, Translate
-            - Official @silent_gram channel (Official row + blue tick)
-            - Developer page in Settings
-            - Owner badge on @only_possible0
-            - Final logo (gold/blue 3D S + paper plane, crescent + stars)
-              and splash loader (plane flies in from the left into the S)
-
-            Signed with a debug key (for testing). For Google Play, a release
-            keystore is needed.
+            - Merged Telegram 13.3.1 (7346)
+            - Ghost Mode, Confirm Before Call, Download Boost, Video Player Gestures, Lite Mode
+            - Categorized SilentGram Features + Double-Tap Reaction emoji panel + VIP Animated Developer page
+            - Hybrid Offline Voice-to-Text, Smart Jump to First Message, Unlimited Accounts & 10s Retry
           files: |
-            /tmp/SilentGram-release.apk
             /tmp/SilentGram-release.aab
           draft: false
           prerelease: false
@@ -223,12 +294,6 @@ jobs:
           git diff --cached --quiet || git commit -m "Bump version to v$NEXT_NAME ($NEXT_CODE) [skip ci]"
           git push origin HEAD:master
 
-      # Auto-upload the AAB to Play internal testing via the Play Developer
-      # API (service account "SilentGram Play Uploads", key in secret
-      # PLAY_SERVICE_ACCOUNT_JSON, granted in Play Console for
-      # com.silentgram.org only). Build + upload now happen together — no
-      # manual upload needed. Placed AFTER the version bump on purpose, so
-      # a failed upload can never block the next version.
       - name: Upload AAB to Play internal track
         if: github.ref == 'refs/heads/master'
         uses: r0adkll/upload-google-play@v1
