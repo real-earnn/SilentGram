@@ -35542,9 +35542,7 @@ public class ChatActivity extends BaseFragment implements
         return fragment;
     }
 
-    // SilentGram v2.0.40: resolve the local path of a message's media, or null
-    // when it is not downloaded yet.
-    private String getMessageLocalPath(MessageObject messageObject) {
+    private void saveMessageToGallery(MessageObject messageObject) {
         String path = messageObject.messageOwner.attachPath;
         if (!TextUtils.isEmpty(path)) {
             File temp = new File(path);
@@ -35554,12 +35552,6 @@ public class ChatActivity extends BaseFragment implements
         }
         if (TextUtils.isEmpty(path)) {
             File f = FileLoader.getInstance(currentAccount).getPathToMessage(messageObject.messageOwner);
-            if (f != null && f.exists()) {
-                path = f.getPath();
-            }
-        }
-        if (TextUtils.isEmpty(path)) {
-            File f = FileLoader.getInstance(currentAccount).getPathToMessage(messageObject.messageOwner, true, true);
             if (f != null && f.exists()) {
                 path = f.getPath();
             }
@@ -35576,48 +35568,8 @@ public class ChatActivity extends BaseFragment implements
                 path = f.getPath();
             }
         }
-        return path;
-    }
-
-    // SilentGram v2.0.40: the media is not downloaded yet. Download it first
-    // (MediaLoader shows progress and saves it when it arrives, into
-    // Downloads/SilentGram/<type>/), then report the real outcome — never a
-    // silent return and never a false "saved" bulletin.
-    private void downloadThenSaveToGallery(MessageObject messageObject) {
-        ArrayList<MessageObject> single = new ArrayList<>(1);
-        single.add(messageObject);
-        final BulletinFactory.FileType fileType;
-        if (messageObject.isLivePhoto()) {
-            fileType = BulletinFactory.FileType.LIVEPHOTO;
-        } else if (messageObject.isVideo()) {
-            fileType = BulletinFactory.FileType.VIDEO;
-        } else if (messageObject.isMusic()) {
-            fileType = BulletinFactory.FileType.AUDIO;
-        } else if (messageObject.isPhoto()) {
-            fileType = BulletinFactory.FileType.PHOTO;
-        } else {
-            fileType = BulletinFactory.FileType.UNKNOWN;
-        }
-        MediaController.saveFilesFromMessages(getParentActivity(), getAccountInstance(), single, (count) -> {
-            if (getParentActivity() == null) {
-                return;
-            }
-            if (count > 0) {
-                BulletinFactory.of(ChatActivity.this).createDownloadBulletin(fileType, themeDelegate).show();
-            } else {
-                BulletinFactory.of(ChatActivity.this).createSimpleBulletin(R.raw.error, LocaleController.getString(R.string.ErrorOccurred)).show();
-            }
-        });
-    }
-
-    // Returns true when the file was already local and the save was started;
-    // false when the media is not downloaded yet and a download-then-save was
-    // started instead (its completion bulletin is shown by that path).
-    private boolean saveMessageToGallery(MessageObject messageObject) {
-        String path = getMessageLocalPath(messageObject);
         if (TextUtils.isEmpty(path)) {
-            downloadThenSaveToGallery(messageObject);
-            return false;
+            return;
         }
         if (messageObject.isLivePhoto()) {
             final TLRPC.Document videoDoc = MessageObject.getMedia(messageObject.messageOwner) != null
@@ -35635,11 +35587,10 @@ public class ChatActivity extends BaseFragment implements
             }
             if (!TextUtils.isEmpty(videoPath)) {
                 MediaController.saveFile(path, videoPath, getParentActivity(), null);
-                return true;
+                return;
             }
         }
         MediaController.saveFile(path, getParentActivity(), messageObject.isVideo() ? 1 : 0, null, null);
-        return true;
     }
 
     private void processSelectedOption(int option) {
@@ -35890,19 +35841,11 @@ public class ChatActivity extends BaseFragment implements
                 if (selectedObjectGroup != null) {
                     int filesAmount = selectedObjectGroup.messages.size();
                     boolean allPhotos = true, allVideos = true;
-                    ArrayList<MessageObject> pendingDownload = null;
                     for (int a = 0; a < filesAmount; a++) {
                         MessageObject messageObject = selectedObjectGroup.messages.get(a);
+                        saveMessageToGallery(messageObject);
                         allPhotos &= messageObject.isPhoto();
                         allVideos &= messageObject.isVideo();
-                        if (getMessageLocalPath(messageObject) == null) {
-                            if (pendingDownload == null) {
-                                pendingDownload = new ArrayList<>();
-                            }
-                            pendingDownload.add(messageObject);
-                        } else {
-                            saveMessageToGallery(messageObject);
-                        }
                     }
                     final BulletinFactory.FileType fileType;
                     if (allPhotos) {
@@ -35912,30 +35855,11 @@ public class ChatActivity extends BaseFragment implements
                     } else {
                         fileType = BulletinFactory.FileType.MEDIA;
                     }
-                    if (pendingDownload != null) {
-                        // SilentGram v2.0.40: some files are not downloaded yet — download
-                        // them first, then save, and report the real outcome.
-                        final ArrayList<MessageObject> pending = pendingDownload;
-                        MediaController.saveFilesFromMessages(getParentActivity(), getAccountInstance(), pending, (count) -> {
-                            if (getParentActivity() == null) {
-                                return;
-                            }
-                            if (count > 0) {
-                                BulletinFactory.of(ChatActivity.this).createDownloadBulletin(fileType, count, themeDelegate).show();
-                            } else {
-                                BulletinFactory.of(ChatActivity.this).createSimpleBulletin(R.raw.error, LocaleController.getString(R.string.ErrorOccurred)).show();
-                            }
-                        });
-                    } else {
-                        BulletinFactory.of(this).createDownloadBulletin(fileType, filesAmount, themeDelegate).show();
-                    }
+                    BulletinFactory.of(this).createDownloadBulletin(fileType, filesAmount, themeDelegate).show();
                 } else {
-                    // SilentGram v2.0.40: only claim success when the save really started;
-                    // a not-downloaded file reports its own outcome when the download finishes.
-                    if (saveMessageToGallery(selectedObject)) {
-                        if (getParentActivity() != null) {
-                            BulletinFactory.of(this).createDownloadBulletin(selectedObject.isLivePhoto() ? BulletinFactory.FileType.LIVEPHOTO : (selectedObject.isVideo() ? BulletinFactory.FileType.VIDEO : BulletinFactory.FileType.PHOTO), themeDelegate).show();
-                        }
+                    saveMessageToGallery(selectedObject);
+                    if (getParentActivity() != null) {
+                        BulletinFactory.of(this).createDownloadBulletin(selectedObject.isLivePhoto() ? BulletinFactory.FileType.LIVEPHOTO : (selectedObject.isVideo() ? BulletinFactory.FileType.VIDEO : BulletinFactory.FileType.PHOTO), themeDelegate).show();
                     }
                 }
                 break;
@@ -36031,7 +35955,37 @@ public class ChatActivity extends BaseFragment implements
                 break;
             }
             case OPTION_SAVE_TO_GALLERY2: {
-                String path = getMessageLocalPath(selectedObject);
+                String path = selectedObject.messageOwner.attachPath;
+                if (path != null && path.length() > 0) {
+                    File temp = new File(path);
+                    if (!temp.exists()) {
+                        path = null;
+                    }
+                }
+                if (TextUtils.isEmpty(path)) {
+                    File f = FileLoader.getInstance(currentAccount).getPathToMessage(selectedObject.messageOwner);
+                    if (f != null && f.exists()) {
+                        path = f.getPath();
+                    }
+                }
+                if (TextUtils.isEmpty(path)) {
+                    File f = FileLoader.getInstance(currentAccount).getPathToMessage(selectedObject.messageOwner, true, true);
+                    if (f != null && f.exists()) {
+                        path = f.getPath();
+                    }
+                }
+                if (TextUtils.isEmpty(path) && selectedObject.cachedQuality != null && selectedObject.cachedQuality.isCached()) {
+                    File f = new File(selectedObject.cachedQuality.uri.getPath());
+                    if (f != null && f.exists()) {
+                        path = f.getPath();
+                    }
+                }
+                if (TextUtils.isEmpty(path) && selectedObject.qualityToSave != null) {
+                    File f = FileLoader.getInstance(currentAccount).getPathToAttach(selectedObject.qualityToSave, null, false, true);
+                    if (f != null && f.exists()) {
+                        path = f.getPath();
+                    }
+                }
                 if (Build.VERSION.SDK_INT >= 23 && (Build.VERSION.SDK_INT <= 28 || BuildVars.NO_SCOPED_STORAGE) && getParentActivity().checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
                     getParentActivity().requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 4);
                     selectedObject = null;
@@ -36040,9 +35994,7 @@ public class ChatActivity extends BaseFragment implements
                     return;
                 }
                 if (TextUtils.isEmpty(path)) {
-                    // SilentGram v2.0.40: not downloaded yet — download first, then save.
-                    downloadThenSaveToGallery(selectedObject);
-                    break;
+                    return;
                 }
                 if (selectedObject.isLivePhoto()) {
                     final TLRPC.Document videoDoc = MessageObject.getMedia(selectedObject.messageOwner) != null

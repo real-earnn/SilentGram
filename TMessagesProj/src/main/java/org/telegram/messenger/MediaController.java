@@ -5715,8 +5715,13 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                             }
                         }
                     } else {
-                        // SilentGram v2.0.40: the destination folder is picked per message
-                        // below (Downloads/SilentGram/<type>/), so no single dir here.
+                        File dir;
+                        if (isMusic) {
+                            dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
+                        } else {
+                            dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                        }
+                        dir.mkdir();
                         for (int b = 0, N = messageObjects.size(); b < N; b++) {
                             MessageObject message = messageObjects.get(b);
                             if (processLivePhotoMessage(message)) {
@@ -5727,20 +5732,6 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                                 document = message.qualityToSave;
                             }
                             String name = FileLoader.getDocumentFileName(document);
-                            // SilentGram v2.0.40: bulk saves land in Downloads/SilentGram/<type>/ too.
-                            String subfolder;
-                            if (isMusic) {
-                                subfolder = "Audios";
-                            } else {
-                                String ext = null;
-                                int dotIdx = name.lastIndexOf('.');
-                                if (dotIdx != -1) {
-                                    ext = name.substring(dotIdx + 1);
-                                }
-                                subfolder = getSilentGramSubfolder(2, message.getMimeType(), ext);
-                            }
-                            File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SilentGram/" + subfolder);
-                            dir.mkdirs();
                             File destFile = new File(dir, name);
                             if (destFile.exists()) {
                                 int idx = name.lastIndexOf('.');
@@ -5884,7 +5875,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
             if (Build.VERSION.SDK_INT >= 29) {
                 final ContentValues cv = new ContentValues();
                 final Uri uriToInsert = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-                final File dirDest = new File(Environment.DIRECTORY_DOWNLOADS, "SilentGram/Photos");
+                final File dirDest = new File(Environment.DIRECTORY_DOWNLOADS, "Telegram");
                 cv.put(MediaStore.MediaColumns.RELATIVE_PATH, dirDest + File.separator);
                 cv.put(MediaStore.Downloads.DISPLAY_NAME, filename);
                 cv.put(MediaStore.MediaColumns.MIME_TYPE, outputMime);
@@ -5906,7 +5897,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                     }
                 }
             } else {
-                final File destDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SilentGram/Photos");
+                final File destDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Telegram");
                 destDir.mkdirs();
                 File destFile = new File(destDir, filename);
                 if (!destFile.exists()) {
@@ -5942,24 +5933,6 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                     document = messageObject.qualityToSave;
                 }
                 if (document == null) {
-                    // SilentGram v2.0.40: a photo has no document, so load its largest
-                    // size instead. Without this the download-then-save wait would hang
-                    // forever: nothing would ever count the latch down.
-                    final TLRPC.MessageMedia media = MessageObject.getMedia(messageObject.messageOwner);
-                    if (media != null && media.photo != null) {
-                        final TLRPC.PhotoSize photoSize = FileLoader.getClosestPhotoSizeWithSize(media.photo.sizes, AndroidUtilities.getPhotoSize(true), false, null, true);
-                        if (photoSize != null) {
-                            String fileName = FileLoader.getAttachFileName(photoSize);
-                            loadingMessageObjects.put(fileName, messageObject);
-                            currentAccount.getFileLoader().loadFile(ImageLocation.getForPhoto(photoSize, media.photo), messageObject, "jpg", FileLoader.PRIORITY_HIGH, 0);
-                            return;
-                        }
-                    }
-                    // Nothing could be started for this message — release the waiter
-                    // instead of hanging it.
-                    if (waitingForFile != null) {
-                        waitingForFile.countDown();
-                    }
                     return;
                 }
                 String fileName = FileLoader.getAttachFileName(document);
@@ -6142,24 +6115,23 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                         uri = saveFileInternal(type, sourceFile, null);
                         result = uri != null;
                     } else {
-                        // SilentGram v2.0.40: all saves go to Downloads/SilentGram/<type>/.
-                        File silentGramDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SilentGram");
                         File destFile;
                         if (type == 0) {
-                            File dir = new File(silentGramDir, "Photos");
-                            dir.mkdirs();
-                            destFile = new File(dir, AndroidUtilities.generateFileName(0, FileLoader.getFileExtension(sourceFile)));
+                            destFile = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Telegram");
+                            destFile.mkdirs();
+                            destFile = new File(destFile, AndroidUtilities.generateFileName(0, FileLoader.getFileExtension(sourceFile)));
                         } else if (type == 1) {
-                            File dir = new File(silentGramDir, "Videos");
-                            dir.mkdirs();
-                            destFile = new File(dir, AndroidUtilities.generateFileName(1, FileLoader.getFileExtension(sourceFile)));
+                            destFile = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Telegram");
+                            destFile.mkdirs();
+                            destFile = new File(destFile, AndroidUtilities.generateFileName(1, FileLoader.getFileExtension(sourceFile)));
                         } else {
-                            String effMime = mime;
-                            String ext = FileLoader.getFileExtension(sourceFile);
-                            if (TextUtils.isEmpty(effMime) && ext != null) {
-                                effMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                            File dir;
+                            if (type == 2) {
+                                dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                            } else {
+                                dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
                             }
-                            File dir = new File(silentGramDir, getSilentGramSubfolder(type, effMime, ext));
+                            dir = new File(dir, "Telegram");
                             dir.mkdirs();
                             destFile = new File(dir, name);
                             if (destFile.exists()) {
@@ -6304,7 +6276,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                     final String filename = AndroidUtilities.generateFileName(0, "jpg");
                     final ContentValues cv = new ContentValues();
                     final Uri uriToInsert = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-                    final File dirDest = new File(Environment.DIRECTORY_DOWNLOADS, "SilentGram/Photos");
+                    final File dirDest = new File(Environment.DIRECTORY_PICTURES, "Telegram");
                     cv.put(MediaStore.MediaColumns.RELATIVE_PATH, dirDest + File.separator);
                     cv.put(MediaStore.Images.Media.DISPLAY_NAME, filename);
                     cv.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
@@ -6326,7 +6298,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                         }
                     }
                 } else {
-                    final File destDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SilentGram/Photos");
+                    final File destDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Telegram");
                     destDir.mkdirs();
                     File destFile = new File(destDir, AndroidUtilities.generateFileName(0, "jpg"));
                     if (!destFile.exists()) {
@@ -6434,37 +6406,6 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                 "<?xpacket end=\"w\"?>";
     }
 
-    // SilentGram v2.0.40: every manual save lands under Downloads/SilentGram/<type>/.
-    // Maps a file to its subfolder ("Photos", "Videos", "Audios", "ZIP" or "Files")
-    // by real content type (mime/extension), so a video or photo saved through the
-    // generic file path still lands in the right folder.
-    private static String getSilentGramSubfolder(int type, String mime, String extension) {
-        if (type == 0) {
-            return "Photos";
-        }
-        if (type == 1) {
-            return "Videos";
-        }
-        if (type == 3) {
-            return "Audios";
-        }
-        if (mime != null) {
-            if (mime.startsWith("image")) {
-                return "Photos";
-            }
-            if (mime.startsWith("video")) {
-                return "Videos";
-            }
-            if (mime.startsWith("audio")) {
-                return "Audios";
-            }
-        }
-        if ("zip".equalsIgnoreCase(extension)) {
-            return "ZIP";
-        }
-        return "Files";
-    }
-
     private static Uri saveFileInternal(int type, File sourceFile, String filename) {
         try {
             int selectedType = type;
@@ -6475,16 +6416,12 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                 mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
             }
             Uri uriToInsert = null;
-            // SilentGram v2.0.40: route by real content type, not just the caller's
-            // type — bulk saves arrive as generic type 2, but a video/photo/audio
-            // must still land in Videos/Photos/Audios.
-            if ((type == 0 || type == 1 || type == 2) && mimeType != null) {
+            if ((type == 0 || type == 1) && mimeType != null) {
                 if (mimeType.startsWith("image")) {
                     selectedType = 0;
-                } else if (mimeType.startsWith("video")) {
+                }
+                if (mimeType.startsWith("video")) {
                     selectedType = 1;
-                } else if (mimeType.startsWith("audio")) {
-                    selectedType = 3;
                 }
             }
             if (selectedType == 0) {
@@ -6492,7 +6429,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                     filename = AndroidUtilities.generateFileName(0, extension);
                 }
                 uriToInsert = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-                File dirDest = new File(Environment.DIRECTORY_DOWNLOADS, "SilentGram/Photos");
+                File dirDest = new File(Environment.DIRECTORY_PICTURES, "Telegram");
                 contentValues.put(MediaStore.MediaColumns.RELATIVE_PATH, dirDest + File.separator);
                 contentValues.put(MediaStore.Images.Media.DISPLAY_NAME, filename);
                 contentValues.put(MediaStore.Images.Media.MIME_TYPE, mimeType);
@@ -6500,7 +6437,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                 if (filename == null) {
                     filename = AndroidUtilities.generateFileName(1, extension);
                 }
-                File dirDest = new File(Environment.DIRECTORY_DOWNLOADS, "SilentGram/Videos");
+                File dirDest = new File(Environment.DIRECTORY_MOVIES, "Telegram");
                 contentValues.put(MediaStore.MediaColumns.RELATIVE_PATH, dirDest + File.separator);
                 uriToInsert = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
                 contentValues.put(MediaStore.Video.Media.DISPLAY_NAME, filename);
@@ -6508,8 +6445,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                 if (filename == null) {
                     filename = sourceFile.getName();
                 }
-                // SilentGram v2.0.40: .zip documents get their own folder.
-                File dirDest = new File(Environment.DIRECTORY_DOWNLOADS, "SilentGram/" + ("zip".equalsIgnoreCase(extension) ? "ZIP" : "Files"));
+                File dirDest = new File(Environment.DIRECTORY_DOWNLOADS, "Telegram");
                 contentValues.put(MediaStore.MediaColumns.RELATIVE_PATH, dirDest + File.separator);
                 uriToInsert = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
                 contentValues.put(MediaStore.Downloads.DISPLAY_NAME, filename);
@@ -6517,7 +6453,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                 if (filename == null) {
                     filename = sourceFile.getName();
                 }
-                File dirDest = new File(Environment.DIRECTORY_DOWNLOADS, "SilentGram/Audios");
+                File dirDest = new File(Environment.DIRECTORY_MUSIC, "Telegram");
                 contentValues.put(MediaStore.MediaColumns.RELATIVE_PATH, dirDest + File.separator);
                 uriToInsert = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
                 contentValues.put(MediaStore.Audio.Media.DISPLAY_NAME, filename);
