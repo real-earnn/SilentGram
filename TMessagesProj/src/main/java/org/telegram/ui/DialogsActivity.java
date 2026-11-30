@@ -4525,8 +4525,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         wasManualScroll = false;
                         disableActionBarScrolling = false;
                         if (silentScrollBarsHidden) {
-                            AndroidUtilities.cancelRunOnUIThread(silentScrollBarsRestoreRunnable);
-                            AndroidUtilities.runOnUIThread(silentScrollBarsRestoreRunnable, 2500);
+                            setSilentScrollBarsHidden(false);
                         }
                         if (waitingForScrollFinished) {
                             waitingForScrollFinished = false;
@@ -6915,7 +6914,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
         final float target = hidden ? 0f : 1f;
         silentScrollBarsAnimator = ValueAnimator.ofFloat(silentScrollBarsFactor, target);
-        silentScrollBarsAnimator.setDuration(hidden ? 260 : 340);
+        silentScrollBarsAnimator.setDuration(hidden ? 220 : 240);
         silentScrollBarsAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
         silentScrollBarsAnimator.addUpdateListener(anim -> {
             silentScrollBarsFactor = (float) anim.getAnimatedValue();
@@ -7012,17 +7011,18 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             return false;
         }
         viewPages[0].selectedType = index;
+        viewPages[0].setTranslationX(0);
         if (filterTabsView != null) {
             final int targetIndex = index;
             final int targetLocalId = filters.get(index).localId;
             filterTabsView.selectTabWithStableId(targetLocalId);
             filterTabsView.selectTabWithId(targetIndex, 1.0f);
+            // Only scroll the horizontal tab strip to reveal the selected tab —
+            // never call scrollToTab(), which triggers a page-swipe animation
+            // while viewPages[1] is GONE and slides viewPages[0] off-screen!
             filterTabsView.post(() -> {
                 if (filterTabsView != null) {
-                    FilterTabsView.Tab tab = filterTabsView.getTab(targetIndex);
-                    if (tab != null) {
-                        filterTabsView.scrollToTab(tab, targetIndex);
-                    }
+                    filterTabsView.selectTabWithId(targetIndex, 1.0f);
                 }
             });
         }
