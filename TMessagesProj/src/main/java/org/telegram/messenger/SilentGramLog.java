@@ -1,7 +1,10 @@
 package org.telegram.messenger;
 
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -13,11 +16,13 @@ import org.telegram.messenger.time.FastDateFormat;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -404,6 +409,117 @@ public class SilentGramLog {
                 appendMarkerLine("----- FATAL log exported to Downloads/SilentGram/Logs/" + exportedName + " -----");
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * SilentGram v2.0.43 (diagnostic): names HOW the previous process
+     * died. The Java-only ring cannot see native deaths (no FATAL block,
+     * no exception), so read the most recent exit reason from
+     * ActivityManager.getHistoricalProcessExitReasons() (API 30+) and
+     * write it into the ring. Called from ApplicationLoader.onCreate
+     * right after exportPendingFatalLog(), so the reason rides the next
+     * auto-export. Never throws; never blocks startup materially.
+     */
+    public static void logPreviousExitReason() {
+        try {
+            ensureInit();
+            if (Build.VERSION.SDK_INT < 30) {
+                return;
+            }
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx == null) {
+                return;
+            }
+            ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) {
+                log("I", "----- previous exit: no exit reason recorded (no ActivityManager) -----");
+                return;
+            }
+            List<ApplicationExitInfo> reasons = am.getHistoricalProcessExitReasons(null, 0, 1);
+            if (reasons == null || reasons.isEmpty()) {
+                log("I", "----- previous exit: no exit reason recorded -----");
+                return;
+            }
+            ApplicationExitInfo info = reasons.get(0);
+            String desc = info.getDescription();
+            String line = "----- previous exit: reason=" + exitReasonName(info.getReason())
+                    + " (" + info.getReason() + ")"
+                    + " time=" + dateFormat.format(info.getTimestamp())
+                    + " pss=" + info.getPss() + "KB rss=" + info.getRss() + "KB"
+                    + " desc=" + (desc != null ? desc : "-") + " -----";
+            log("I", line);
+            if (info.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+                logTombstone(info);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String exitReasonName(int reason) {
+        switch (reason) {
+            case ApplicationExitInfo.REASON_UNKNOWN:
+                return "REASON_UNKNOWN";
+            case ApplicationExitInfo.REASON_EXIT_SELF:
+                return "REASON_EXIT_SELF";
+            case ApplicationExitInfo.REASON_SIGNALED:
+                return "REASON_SIGNALED";
+            case ApplicationExitInfo.REASON_LOW_MEMORY:
+                return "REASON_LOW_MEMORY";
+            case ApplicationExitInfo.REASON_CRASH:
+                return "REASON_CRASH";
+            case ApplicationExitInfo.REASON_CRASH_NATIVE:
+                return "REASON_CRASH_NATIVE";
+            case ApplicationExitInfo.REASON_ANR:
+                return "REASON_ANR";
+            case ApplicationExitInfo.REASON_INITIALIZATION_FAILURE:
+                return "REASON_INITIALIZATION_FAILURE";
+            case ApplicationExitInfo.REASON_PERMISSION_CHANGE:
+                return "REASON_PERMISSION_CHANGE";
+            case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE:
+                return "REASON_EXCESSIVE_RESOURCE_USAGE";
+            case ApplicationExitInfo.REASON_USER_REQUESTED:
+                return "REASON_USER_REQUESTED";
+            case ApplicationExitInfo.REASON_USER_STOPPED:
+                return "REASON_USER_STOPPED";
+            case ApplicationExitInfo.REASON_DEPENDENCY_DIED:
+                return "REASON_DEPENDENCY_DIED";
+            case ApplicationExitInfo.REASON_OTHER:
+                return "REASON_OTHER";
+            default:
+                return "REASON_?";
+        }
+    }
+
+    /** Reads the first ~100 KB of the native tombstone, if any, into the ring. Never throws. */
+    private static void logTombstone(ApplicationExitInfo info) {
+        InputStream in = null;
+        try {
+            in = info.getTraceInputStream();
+            if (in == null) {
+                log("I", "----- previous exit tombstone: none -----");
+                return;
+            }
+            byte[] buf = new byte[100 * 1024];
+            int total = 0;
+            int n;
+            while (total < buf.length && (n = in.read(buf, total, buf.length - total)) > 0) {
+                total += n;
+            }
+            if (total <= 0) {
+                log("I", "----- previous exit tombstone: empty -----");
+                return;
+            }
+            String text = new String(buf, 0, total, StandardCharsets.UTF_8);
+            log("I", "----- previous exit tombstone (first " + total + " bytes) -----\n" + text + "\n----- end previous exit tombstone -----");
+        } catch (Throwable ignored) {
+        } finally {
+            try {
+                if (in != null) {
+                    in.close();
+                }
+            } catch (Throwable ignored) {
+            }
         }
     }
 

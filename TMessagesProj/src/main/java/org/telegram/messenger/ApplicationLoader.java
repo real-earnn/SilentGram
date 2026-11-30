@@ -327,6 +327,10 @@ public class ApplicationLoader extends Application {
         // anything below can crash again — the log lands in
         // Downloads/SilentGram/Logs/ with no tap, dodge or button needed.
         SilentGramLog.exportPendingFatalLog();
+        // SilentGram v2.0.43 (diagnostic): name the previous process death
+        // (native crashes leave no Java FATAL) so the next exported log
+        // says HOW the app died, not just that it died.
+        SilentGramLog.logPreviousExitReason();
 
         // SilentGram v2.0.28: AdMob Native Advanced ads (channels + bots, non-Premium only).
         // The SDK reads its App ID from the manifest meta-data; without it the app would crash here.
