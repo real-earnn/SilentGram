@@ -96,12 +96,12 @@ public class FileUploadOperation {
     // SilentGram v2.0.36: a saveFilePart RPC has no client-side timeout upstream.
     // A lost response stalls the whole upload — no more parts start, no failure
     // is reported, and a voice message just sits in "sending" forever. Retry
-    // every part forever: 7s without a server ack, then cancel the in-flight
+    // every part forever: 10s without a server ack, then cancel the in-flight
     // part and re-send the same part number (re-send is idempotent
     // server-side), until the user cancels the send. The quick ack proves the
     // server has the part, so an acked part is never cut — a slow link keeps
     // uploading. Only a part with no ack at all is cut and re-sent.
-    private static final long UPLOAD_PART_TIMEOUT_MS = 7000;
+    private static final long UPLOAD_PART_TIMEOUT_MS = 10000;
 
     private static class UploadPartState {
         TLObject request;

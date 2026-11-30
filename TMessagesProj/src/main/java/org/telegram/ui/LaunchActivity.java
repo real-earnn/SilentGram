@@ -277,8 +277,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     public static boolean isResumed;
     public static Runnable onResumeStaticCallback;
 
-    // SilentGram v2.0.42: invite-link retry timeout (checkChatInvite / importChatInvite) — same 7s unlimited pattern as UserNameResolver.
-    private static final long LINK_INVITE_TIMEOUT_MS = 7000;
+    // SilentGram v2.0.42: invite-link retry timeout (checkChatInvite / importChatInvite) — same 10s unlimited pattern as UserNameResolver.
+    private static final long LINK_INVITE_TIMEOUT_MS = 10000;
 
     private static final String EXTRA_ACTION_TOKEN = "actions.fulfillment.extra.ACTION_TOKEN";
     public ArrayList<INavigationLayout> sheetFragmentsStack = new ArrayList<>();
@@ -5059,7 +5059,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             if (state == 0) {
                 final TLRPC.TL_messages_checkChatInvite req = new TLRPC.TL_messages_checkChatInvite();
                 req.hash = group;
-                // SilentGram v2.0.42: same 7s unlimited timeout+cancel+resend as
+                // SilentGram v2.0.42: same 10s unlimited timeout+cancel+resend as
                 // UserNameResolver — a lost checkChatInvite response left the invite
                 // spinner spinning forever. Only an un-acked request is cut and
                 // re-sent (the quick ack cancels the timeout); a real server error
@@ -5213,7 +5213,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             } else if (state == 1) {
                 TLRPC.TL_messages_importChatInvite req = new TLRPC.TL_messages_importChatInvite();
                 req.hash = group;
-                // SilentGram v2.0.42: same 7s unlimited timeout+cancel+resend as
+                // SilentGram v2.0.42: same 10s unlimited timeout+cancel+resend as
                 // checkChatInvite above — a lost importChatInvite response left the
                 // join spinner spinning forever. Only an un-acked request is cut
                 // and re-sent; a real server error still fails fast. Uses plain

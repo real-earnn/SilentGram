@@ -22,10 +22,10 @@ public class UserNameResolver {
     // native layer retries generic requests forever (no retry cap — only downloads
     // have one). A lost response leaves the button spinner spinning forever, and the
     // dedup entry then blocks every later tap for the same username. Retry every
-    // resolve forever: 7s without a server ack, then cancel the in-flight request
+    // resolve forever: 10s without a server ack, then cancel the in-flight request
     // and re-send on a fresh request, until the user cancels (the returned
     // cancelRunnable) or a real server error fails all consumers with null.
-    private final static long RESOLVE_TIMEOUT_MS = 7000;
+    private final static long RESOLVE_TIMEOUT_MS = 10000;
 
     UserNameResolver(int currentAccount) {
         this.currentAccount = currentAccount;

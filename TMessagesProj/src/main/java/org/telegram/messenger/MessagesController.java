@@ -15579,12 +15579,12 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     // SilentGram v2.0.42: a startBot RPC has no client-side timeout upstream — a lost
-    // response leaves the bot un-started with no error. Retry it forever: 7s without
+    // response leaves the bot un-started with no error. Retry it forever: 10s without
     // a server ack, then cancel the in-flight request and re-send the same request
     // (same random_id, so the server dedups it), until the bot answers or a real
     // server error fails fast. Only an un-acked request is cut — the quick ack
     // cancels the timeout, so an answered start is never re-sent.
-    private static final long BOT_START_TIMEOUT_MS = 7000;
+    private static final long BOT_START_TIMEOUT_MS = 10000;
 
     private static class BotStartState {
         TLRPC.TL_messages_startBot request;

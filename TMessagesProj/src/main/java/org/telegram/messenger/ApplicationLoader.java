@@ -287,23 +287,10 @@ public class ApplicationLoader extends Application {
             if (a != 0 && !UserConfig.getInstance(a).isClientActivated()) {
                 continue;
             }
-            // SilentGram v2.0.44 (stagger): the phone-contacts sync
-            // (AccountManager + ContentResolver + a big UI-thread result
-            // post) waits 5 s so it does not run inside the post-connect
-            // update flood. Dialog names come from MessagesController's own
-            // user cache, so the chat list is unaffected; the Contacts tab
-            // simply fills a few seconds later on a cold start.
-            final int account = a;
-            AndroidUtilities.runOnUIThread(() -> ContactsController.getInstance(account).checkAppAccount(), 5000);
+            ContactsController.getInstance(a).checkAppAccount();
             DownloadController.getInstance(a);
         }
-        // SilentGram v2.0.44 (stagger): the Play Billing bind + product-
-        // details query waits 8 s so it does not run inside the post-connect
-        // update flood. startConnection() is a no-op when already ready and
-        // its own failure path already re-posts with a delay, so a late first
-        // connect is the normal path; Premium details simply arrive later
-        // via billingProductDetailsUpdated.
-        AndroidUtilities.runOnUIThread(() -> BillingController.getInstance().startConnection(), 8000);
+        BillingController.getInstance().startConnection();
         // HTML widgets: the isolated engine's process up front, after the app's own start, so that a widget's first
         // frame does not wait for it.
         AndroidUtilities.runOnUIThread(() -> Utilities.globalQueue.postRunnable(
@@ -347,7 +334,7 @@ public class ApplicationLoader extends Application {
 
         // SilentGram v2.0.28: AdMob Native Advanced ads (channels + bots, non-Premium only).
         // The SDK reads its App ID from the manifest meta-data; without it the app would crash here.
-        // (The actual init is staggered to the end of onCreate — see below.)
+        SilentAdsManager.getInstance().initialize(this);
 
         // AndroidUtilities must be initialized before FileLog
         final String helloWorld = AndroidUtilities.getHelloWorld();
@@ -416,18 +403,6 @@ public class ApplicationLoader extends Application {
         // SilentGram: fetch a fresh MTProto proxy list from our own API and
         // connect through it invisibly, so the user never has to find a proxy.
         SilentProxyManager.init();
-
-        // SilentGram v2.0.44 (stagger): the AdMob SDK init loads native code
-        // and spawns its own threads, so it starts 5 s after launch instead
-        // of inside the post-connect update flood (the first ~12-20 s are
-        // when the native<->Java JNI race kills the app). Ads only render in
-        // channels/bots once the pool fills, so nothing the user sees
-        // changes — the first ad simply loads a few seconds later.
-        // initialize() is safe to call repeatedly (initStarted guard), and
-        // applicationHandler exists by this point in onCreate, so the
-        // delayed post is delivered (posted any earlier it would be
-        // silently dropped — runOnUIThread no-ops while the handler is null).
-        AndroidUtilities.runOnUIThread(() -> SilentAdsManager.getInstance().initialize(this), 5000);
 
         //if (BuildConfig.DEBUG_PRIVATE_VERSION) {
         //    Choreographer60FpsContent.getInstance().addFrameCallback(debugEverySecondChecks, 1);
