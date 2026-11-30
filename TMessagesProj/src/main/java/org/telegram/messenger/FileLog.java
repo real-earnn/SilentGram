@@ -397,8 +397,6 @@ public class FileLog {
     }
 
     public static void e(final String message, final Throwable exception) {
-        // SilentGram v2.0.41: forward to the always-on ring log (release builds too).
-        try { SilentGramLog.log("E", message, exception); } catch (Throwable ignored) {}
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }
@@ -422,8 +420,6 @@ public class FileLog {
     }
 
     public static void e(final String message) {
-        // SilentGram v2.0.41: forward to the always-on ring log (release builds too).
-        try { SilentGramLog.log("E", message); } catch (Throwable ignored) {}
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }
@@ -446,8 +442,6 @@ public class FileLog {
     }
 
     public static void e(final Throwable e, boolean logToAppCenter) {
-        // SilentGram v2.0.41: forward to the always-on ring log (release builds too).
-        try { SilentGramLog.log("E", null, e); } catch (Throwable ignored) {}
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }
@@ -532,8 +526,6 @@ public class FileLog {
     }
 
     public static void fatal(final Throwable e, boolean logToAppCenter) {
-        // SilentGram v2.0.41: forward to the always-on ring log (release builds too).
-        try { SilentGramLog.log("FATAL", null, e); } catch (Throwable ignored) {}
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }
@@ -586,8 +578,6 @@ public class FileLog {
     }
 
     public static void d(final String message) {
-        // SilentGram v2.0.41: forward to the always-on ring log (release builds too).
-        try { SilentGramLog.log("D", message); } catch (Throwable ignored) {}
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }
@@ -609,8 +599,6 @@ public class FileLog {
     }
 
     public static void w(final String message) {
-        // SilentGram v2.0.41: forward to the always-on ring log (release builds too).
-        try { SilentGramLog.log("W", message); } catch (Throwable ignored) {}
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }

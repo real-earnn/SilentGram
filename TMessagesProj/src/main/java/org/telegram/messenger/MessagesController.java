@@ -15578,88 +15578,21 @@ public class MessagesController extends BaseController implements NotificationCe
         }, ConnectionsManager.RequestFlagInvokeAfter);
     }
 
-    // SilentGram v2.0.42: a startBot RPC has no client-side timeout upstream — a lost
-    // response leaves the bot un-started with no error. Retry it forever: 10s without
-    // a server ack, then cancel the in-flight request and re-send the same request
-    // (same random_id, so the server dedups it), until the bot answers or a real
-    // server error fails fast. Only an un-acked request is cut — the quick ack
-    // cancels the timeout, so an answered start is never re-sent.
-    private static final long BOT_START_TIMEOUT_MS = 10000;
-
-    private static class BotStartState {
-        TLRPC.TL_messages_startBot request;
-        int attempts;
-        int attemptId;
-        int reqId;
-        Runnable timeoutRunnable;
-    }
-
-    private final HashMap<String, BotStartState> botStartStates = new HashMap<>();
-
     public void sendBotStart(final TLRPC.User user, String botHash) {
         if (user == null) {
             return;
         }
-        String key = user.id + "_" + botHash;
-        if (botStartStates.containsKey(key)) {
-            return;
-        }
-        BotStartState state = new BotStartState();
-        state.request = new TLRPC.TL_messages_startBot();
-        state.request.bot = getInputUser(user);
-        state.request.peer = getInputPeer(user.id);
-        state.request.start_param = botHash;
-        state.request.random_id = Utilities.random.nextLong();
-        botStartStates.put(key, state);
-        sendBotStartRequest(key, state);
-    }
-
-    private void sendBotStartRequest(final String key, final BotStartState state) {
-        state.attempts++;
-        state.attemptId++;
-        final int attemptId = state.attemptId;
-        final BotStartState finalState = state;
-        state.reqId = getConnectionsManager().sendRequest(state.request, (response, error) -> {
-            BotStartState current = botStartStates.get(key);
-            if (current != finalState || finalState.attemptId != attemptId) {
-                return;
-            }
-            cancelBotStartTimeout(finalState);
-            botStartStates.remove(key);
+        TLRPC.TL_messages_startBot req = new TLRPC.TL_messages_startBot();
+        req.bot = getInputUser(user);
+        req.peer = getInputPeer(user.id);
+        req.start_param = botHash;
+        req.random_id = Utilities.random.nextLong();
+        getConnectionsManager().sendRequest(req, (response, error) -> {
             if (error != null) {
                 return;
             }
             processUpdates((TLRPC.Updates) response, false);
-        }, () -> AndroidUtilities.runOnUIThread(() -> {
-            BotStartState current = botStartStates.get(key);
-            if (current != finalState || finalState.attemptId != attemptId) {
-                return;
-            }
-            cancelBotStartTimeout(finalState);
-        }), ConnectionsManager.RequestFlagFailOnServerErrors | ConnectionsManager.RequestFlagNeedQuickAck);
-        scheduleBotStartTimeout(key, state);
-    }
-
-    private void scheduleBotStartTimeout(final String key, final BotStartState state) {
-        cancelBotStartTimeout(state);
-        state.timeoutRunnable = () -> onBotStartTimeout(key, state);
-        AndroidUtilities.runOnUIThread(state.timeoutRunnable, BOT_START_TIMEOUT_MS);
-    }
-
-    private void cancelBotStartTimeout(BotStartState state) {
-        if (state.timeoutRunnable != null) {
-            AndroidUtilities.cancelRunOnUIThread(state.timeoutRunnable);
-            state.timeoutRunnable = null;
-        }
-    }
-
-    private void onBotStartTimeout(final String key, final BotStartState state) {
-        if (botStartStates.get(key) != state) {
-            return;
-        }
-        FileLog.d("bot start timeout, retrying key=" + key + " attempt=" + (state.attempts + 1));
-        getConnectionsManager().cancelRequest(state.reqId, true);
-        sendBotStartRequest(key, state);
+        });
     }
 
     public boolean isJoiningChannel(long chatId) {

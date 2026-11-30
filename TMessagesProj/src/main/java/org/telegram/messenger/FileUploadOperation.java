@@ -95,13 +95,13 @@ public class FileUploadOperation {
 
     // SilentGram v2.0.36: a saveFilePart RPC has no client-side timeout upstream.
     // A lost response stalls the whole upload — no more parts start, no failure
-    // is reported, and a voice message just sits in "sending" forever. Retry
-    // every part forever: 10s without a server ack, then cancel the in-flight
-    // part and re-send the same part number (re-send is idempotent
-    // server-side), until the user cancels the send. The quick ack proves the
-    // server has the part, so an acked part is never cut — a slow link keeps
-    // uploading. Only a part with no ack at all is cut and re-sent.
+    // is reported, and a voice message just sits in "sending" forever. Bound
+    // every part: 10s without a server ack, up to 2 tries total. The quick ack
+    // proves the server has the part, so an acked part is never cut — a slow
+    // link keeps uploading. Only a part with no ack at all is cut and re-sent.
+    // After 2 tries the upload fails outright instead of hanging.
     private static final long UPLOAD_PART_TIMEOUT_MS = 10000;
+    private static final int UPLOAD_PART_MAX_ATTEMPTS = 2;
 
     private static class UploadPartState {
         TLObject request;
@@ -373,9 +373,17 @@ public class FileUploadOperation {
         if (state != 1) {
             return;
         }
-        FileLog.d("upload part timeout, retrying part=" + partState.requestNumFinal + " attempt=" + (partState.attempts + 1));
-        ConnectionsManager.getInstance(currentAccount).cancelRequest(partState.token, true);
-        sendUploadPart(partState);
+        if (partState.attempts < UPLOAD_PART_MAX_ATTEMPTS) {
+            FileLog.d("upload part timeout, retrying part=" + partState.requestNumFinal + " attempt=" + (partState.attempts + 1));
+            ConnectionsManager.getInstance(currentAccount).cancelRequest(partState.token, true);
+            sendUploadPart(partState);
+        } else {
+            FileLog.d("upload part timeout, giving up part=" + partState.requestNumFinal);
+            uploadPartStates.remove(partState.requestNumFinal);
+            state = 4;
+            delegate.didFailedUploadingFile(this);
+            cleanup();
+        }
     }
 
     private void startUploadRequest() {

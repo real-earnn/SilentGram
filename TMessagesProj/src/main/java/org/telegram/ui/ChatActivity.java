@@ -3375,7 +3375,6 @@ public class ChatActivity extends BaseFragment implements
     @Override
     public void onFragmentDestroy() {
         super.onFragmentDestroy();
-        getSendMessagesHelper().cancelBotCallbacksForDialog(getDialogId());
         // SilentAds v2.0.28: destroy every pooled/bound ad and drop the
         // pool listeners, so a destroyed chat leaks no NativeAd.
         if (chatAdapter != null) {
@@ -47440,18 +47439,27 @@ public class ChatActivity extends BaseFragment implements
                 if (cachedObject != null || err2 == null && res2 instanceof TLRPC.TL_boolTrue) {
                     open.run(cachedObject, selling);
                 } else {
-                    // SilentGram v2.0.42: resolve through UserNameResolver so a lost
-                    // response retries (7s, unlimited) instead of hanging the preview.
-                    Runnable cancelResolve = getMessagesController().getUserNameResolver().resolve(username, peerId -> {
+                    TLRPC.TL_contacts_resolveUsername req = new TLRPC.TL_contacts_resolveUsername();
+                    req.username = username;
+                    int reqId = getConnectionsManager().sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
+                        progress.end();
+
                         TLObject obj = null;
-                        if (peerId != null) {
-                            obj = peerId >= 0 ? getMessagesController().getUser(peerId) : getMessagesController().getChat(-peerId);
+                        if (res instanceof TLRPC.TL_contacts_resolvedPeer) {
+                            TLRPC.TL_contacts_resolvedPeer r = (TLRPC.TL_contacts_resolvedPeer) res;
+                            getMessagesController().putUsers(r.users, false);
+                            getMessagesController().putChats(r.chats, false);
+
+                            long did = DialogObject.getPeerDialogId(r.peer);
+                            if (did >= 0) {
+                                obj = getMessagesController().getUser(did);
+                            } else if (did < 0) {
+                                obj = getMessagesController().getChat(-did);
+                            }
                         }
                         open.run(obj, selling);
-                    });
-                    if (cancelResolve != null) {
-                        progress.onCancel(cancelResolve);
-                    }
+                    }));
+                    progress.onCancel(() -> getConnectionsManager().cancelRequest(reqId, true));
                     progress.init();
                 }
             }));
@@ -47461,18 +47469,27 @@ public class ChatActivity extends BaseFragment implements
             if (cachedObject != null) {
                 open.run(cachedObject, false);
             } else {
-                // SilentGram v2.0.42: resolve through UserNameResolver so a lost
-                // response retries (7s, unlimited) instead of hanging the preview.
-                Runnable cancelResolve = getMessagesController().getUserNameResolver().resolve(username, peerId -> {
+                TLRPC.TL_contacts_resolveUsername req = new TLRPC.TL_contacts_resolveUsername();
+                req.username = username;
+                int reqId = getConnectionsManager().sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
+                    progress.end();
+
                     TLObject obj = null;
-                    if (peerId != null) {
-                        obj = peerId >= 0 ? getMessagesController().getUser(peerId) : getMessagesController().getChat(-peerId);
+                    if (res instanceof TLRPC.TL_contacts_resolvedPeer) {
+                        TLRPC.TL_contacts_resolvedPeer r = (TLRPC.TL_contacts_resolvedPeer) res;
+                        getMessagesController().putUsers(r.users, false);
+                        getMessagesController().putChats(r.chats, false);
+
+                        long did = DialogObject.getPeerDialogId(r.peer);
+                        if (did >= 0) {
+                            obj = getMessagesController().getUser(did);
+                        } else if (did < 0) {
+                            obj = getMessagesController().getChat(-did);
+                        }
                     }
                     open.run(obj, false);
-                });
-                if (cancelResolve != null) {
-                    progress.onCancel(cancelResolve);
-                }
+                }));
+                progress.onCancel(() -> getConnectionsManager().cancelRequest(reqId, true));
                 progress.init();
             }
         }

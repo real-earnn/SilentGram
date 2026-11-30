@@ -21,11 +21,12 @@ public class UserNameResolver {
     // SilentGram: a resolveUsername RPC has no client-side timeout upstream, and the
     // native layer retries generic requests forever (no retry cap — only downloads
     // have one). A lost response leaves the button spinner spinning forever, and the
-    // dedup entry then blocks every later tap for the same username. Retry every
-    // resolve forever: 10s without a server ack, then cancel the in-flight request
-    // and re-send on a fresh request, until the user cancels (the returned
-    // cancelRunnable) or a real server error fails all consumers with null.
-    private final static long RESOLVE_TIMEOUT_MS = 10000;
+    // dedup entry then blocks every later tap for the same username. Bound every
+    // resolve: 5s per attempt, one retry on a fresh request, then fail all consumers
+    // with null so the UI always gets a definitive answer (spinner dismissed, error
+    // bulletin shown) instead of hanging forever.
+    private final static long RESOLVE_TIMEOUT_MS = 5000;
+    private final static int RESOLVE_MAX_ATTEMPTS = 2;
 
     UserNameResolver(int currentAccount) {
         this.currentAccount = currentAccount;
@@ -169,9 +170,19 @@ public class UserNameResolver {
             resolvingStates.remove(username);
             return;
         }
-        FileLog.d("resolve username timeout, retrying " + username + " attempt " + (state.attempts + 1));
-        ConnectionsManager.getInstance(currentAccount).cancelRequest(state.reqId, true);
-        sendResolveRequest(username, state);
+        if (state.attempts < RESOLVE_MAX_ATTEMPTS) {
+            FileLog.d("resolve username timeout, retrying " + username + " attempt " + (state.attempts + 1));
+            ConnectionsManager.getInstance(currentAccount).cancelRequest(state.reqId, true);
+            sendResolveRequest(username, state);
+        } else {
+            FileLog.d("resolve username timeout, giving up " + username);
+            resolvingConsumers.remove(username);
+            resolvingStates.remove(username);
+            ArrayList<Utilities.Callback<Long>> finalConsumers = new ArrayList<>(consumers);
+            for (int i = 0; i < finalConsumers.size(); i++) {
+                finalConsumers.get(i).run(null);
+            }
+        }
     }
 
     private Runnable cancelRunnable(final String username, final Utilities.Callback<Long> resolveConsumer) {

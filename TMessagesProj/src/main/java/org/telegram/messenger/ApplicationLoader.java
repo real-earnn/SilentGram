@@ -214,9 +214,6 @@ public class ApplicationLoader extends Application {
 
                     boolean isSlow = isConnectionSlow();
                     for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-                        if (a != 0 && !UserConfig.getInstance(a).isClientActivated()) {
-                            continue;
-                        }
                         ConnectionsManager.getInstance(a).checkConnection();
                         FileLoader.getInstance(a).onNetworkChanged(isSlow);
                     }
@@ -260,9 +257,6 @@ public class ApplicationLoader extends Application {
         SilentProxyManager.applyOwnProxyNow();
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) { //TODO improve account
             UserConfig.getInstance(a).loadConfig();
-            if (a != 0 && !UserConfig.getInstance(a).isClientActivated()) {
-                continue;
-            }
             MessagesController.getInstance(a);
             if (a == 0) {
                 SharedConfig.pushStringStatus = "__FIREBASE_GENERATING_SINCE_" + ConnectionsManager.getInstance(a).getCurrentTime() + "__";
@@ -284,9 +278,6 @@ public class ApplicationLoader extends Application {
 
         MediaController.getInstance();
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) { //TODO improve account
-            if (a != 0 && !UserConfig.getInstance(a).isClientActivated()) {
-                continue;
-            }
             ContactsController.getInstance(a).checkAppAccount();
             DownloadController.getInstance(a);
         }
@@ -316,21 +307,6 @@ public class ApplicationLoader extends Application {
         if (org.telegram.utils.twidget.WidgetEngineService.isEngineProcess()) {
             return;
         }
-
-        // SilentGram v2.0.41: always-on ring log + crash capture (release
-        // builds too) — starts here so the log covers the whole session
-        // and a crash anywhere after this point leaves a trace on disk.
-        SilentGramLog.ensureInit();
-        // SilentGram v2.0.42: if a previous session crashed and its fatal
-        // log was never exported (in-crash export failed, or the ring is
-        // from v2.0.41 which had no auto-export), export it NOW, before
-        // anything below can crash again — the log lands in
-        // Downloads/SilentGram/Logs/ with no tap, dodge or button needed.
-        SilentGramLog.exportPendingFatalLog();
-        // SilentGram v2.0.43 (diagnostic): name the previous process death
-        // (native crashes leave no Java FATAL) so the next exported log
-        // says HOW the app died, not just that it died.
-        SilentGramLog.logPreviousExitReason();
 
         // SilentGram v2.0.28: AdMob Native Advanced ads (channels + bots, non-Premium only).
         // The SDK reads its App ID from the manifest meta-data; without it the app would crash here.

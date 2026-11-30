@@ -113,11 +113,6 @@ public class NotificationPermissionDialog extends BottomSheet implements Notific
         linearLayout.addView(textView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 14, 14, 14, 10));
 
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; ++a) {
-            // SilentGram v2.0.41: only activated accounts (unlimited
-            // accounts are capped at 100 — never touch the other slots).
-            if (!UserConfig.getInstance(a).isClientActivated()) {
-                continue;
-            }
             try {
                 NotificationCenter.getInstance(a).addWeakObserver(this, NotificationCenter.updateInterfaces);
             } catch (Exception ignore) {}
@@ -137,12 +132,6 @@ public class NotificationPermissionDialog extends BottomSheet implements Notific
     public void updateCounter() {
         int counter = 0;
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; ++a) {
-            // SilentGram v2.0.41: only activated accounts (unlimited
-            // accounts are capped at 100 — never open the DB of an
-            // unactivated slot).
-            if (!UserConfig.getInstance(a).isClientActivated()) {
-                continue;
-            }
             MessagesStorage messagesStorage = MessagesStorage.getInstance(a);
             if (messagesStorage != null) {
                 counter += messagesStorage.getMainUnreadCount();
@@ -173,11 +162,6 @@ public class NotificationPermissionDialog extends BottomSheet implements Notific
             askLater();
         }
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; ++a) {
-            // SilentGram v2.0.41: only activated accounts (matches the
-            // constructor loop, which only registers them).
-            if (!UserConfig.getInstance(a).isClientActivated()) {
-                continue;
-            }
             try {
                 NotificationCenter.getInstance(a).removeObserver(this, NotificationCenter.updateInterfaces);
             } catch (Exception ignore) {}
