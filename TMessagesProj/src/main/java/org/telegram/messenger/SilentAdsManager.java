@@ -170,12 +170,27 @@ public class SilentAdsManager {
         return pool.size();
     }
 
-    /** Start a background refill when the pool is low and no load is running. */
+    private boolean refillScheduled;
+
+    /** Start a background refill when the pool is low and no load is running.
+     *  Deferred by 450ms so AdLoader creation never stalls a channel-open animation. */
     public synchronized void ensureLoaded() {
-        if (!initialized || loadInFlight || pool.size() >= 2) {
+        if (!initialized || loadInFlight || refillScheduled || pool.size() >= 2) {
             return;
         }
         // Backoff: a persistently failing load must not retry in a tight loop.
+        if (lastLoadFailedAtMs > 0 && System.currentTimeMillis() - lastLoadFailedAtMs < 30000) {
+            return;
+        }
+        refillScheduled = true;
+        AndroidUtilities.runOnUIThread(this::executeEnsureLoaded, 450);
+    }
+
+    private synchronized void executeEnsureLoaded() {
+        refillScheduled = false;
+        if (!initialized || loadInFlight || pool.size() >= 2) {
+            return;
+        }
         if (lastLoadFailedAtMs > 0 && System.currentTimeMillis() - lastLoadFailedAtMs < 30000) {
             return;
         }

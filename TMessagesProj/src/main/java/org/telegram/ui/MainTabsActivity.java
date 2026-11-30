@@ -1109,14 +1109,21 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         final boolean isUpdateLayoutVisible = updateLayoutWrapper.isUpdateLayoutVisible();
         final int updateLayoutHeight = isUpdateLayoutVisible ? dp(UpdateLayoutWrapper.HEIGHT) : 0;
         final int normalY = -(updateLayoutHeight);
-        final int hiddenY = normalY + dp(40);
+        final int hiddenY = normalY + dp(44);
 
         final float factor = animatorTabsVisible.getFloatValue();
-        final float scale = lerp(0.85f, 1f, factor);
+        final float scaleX = lerp(0.72f, 1f, factor);
+        final float scaleY = lerp(0.86f, 1f, factor);
 
         tabsViewWrapper.setTranslationY(lerp(hiddenY, normalY, factor));
-        tabsView.setClickable(factor > 1);
-        tabsView.setEnabled(factor > 1);
+        if (tabsView.getWidth() > 0) {
+            tabsView.setPivotX(tabsView.getWidth() / 2f);
+            tabsView.setPivotY(tabsView.getHeight());
+        }
+        tabsView.setScaleX(scaleX);
+        tabsView.setScaleY(scaleY);
+        tabsView.setClickable(factor > 0.5f);
+        tabsView.setEnabled(factor > 0.5f);
         tabsView.setAlpha(factor);
         tabsView.setVisibility(factor > 0 ? View.VISIBLE : View.GONE);
     }

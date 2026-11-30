@@ -3039,6 +3039,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     @Override
     public void onFragmentDestroy() {
         AndroidUtilities.cancelRunOnUIThread(resortAfterTopicsLoaded);
+        AndroidUtilities.cancelRunOnUIThread(silentScrollBarsRestoreRunnable);
+        if (silentScrollBarsAnimator != null) {
+            silentScrollBarsAnimator.cancel();
+            silentScrollBarsAnimator = null;
+        }
         super.onFragmentDestroy();
         if (observersGroup != null) {
             observersGroup.removeAllObservers();
@@ -4505,6 +4510,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         wasManualScroll = true;
                         scrollingManually = true;
                         viewPages[0].scroller.cancel();
+                        silentScrollAccumDy = 0;
+                        AndroidUtilities.cancelRunOnUIThread(silentScrollBarsRestoreRunnable);
 
                         if (fragmentSearchField.editText.getText().length() == 0 && fragmentSearchField.editText.hasFocus()) {
                             AndroidUtilities.hideKeyboard(fragmentSearchField.editText);
@@ -4517,6 +4524,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                         wasManualScroll = false;
                         disableActionBarScrolling = false;
+                        if (silentScrollBarsHidden) {
+                            AndroidUtilities.cancelRunOnUIThread(silentScrollBarsRestoreRunnable);
+                            AndroidUtilities.runOnUIThread(silentScrollBarsRestoreRunnable, 2500);
+                        }
                         if (waitingForScrollFinished) {
                             waitingForScrollFinished = false;
                             if (updatePullAfterScroll) {
@@ -4531,6 +4542,13 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
                 @Override
                 public void onScrolled(RecyclerView recyclerView, int dx, int dy) {
+                    if (wasManualScroll && dy != 0 && !searching && (actionBar == null || !actionBar.isActionModeShowed())) {
+                        AndroidUtilities.cancelRunOnUIThread(silentScrollBarsRestoreRunnable);
+                        silentScrollAccumDy += Math.abs(dy);
+                        if (!silentScrollBarsHidden && silentScrollAccumDy > dp(44)) {
+                            setSilentScrollBarsHidden(true);
+                        }
+                    }
                     if (contentView != null) {
                         contentView.updateBlurContent();
                     }
@@ -6649,7 +6667,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         float fadeViewT = totalOffset;
 
         if (filterTabsView != null) {
-            filterTabsView.setTranslationY(totalOffset - searchOffset);
+            filterTabsView.setTranslationY(totalOffset - searchOffset - dp(36) * (1f - silentScrollBarsFactor));
             filtersTabVisibility = filterTabsView.getAlpha();
             filtersTabHeight = (dp(36 + 7) + filterTabsView.getUnreadOnlyBannerHeight()) * filtersTabVisibility;
             totalOffset += filtersTabHeight;
@@ -6864,17 +6882,90 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     // (reassigned in load order), so the id is what gets saved.
     private static final String SILENT_LAST_FOLDER_KEY = "last_folder_id";
     private boolean silentLastFolderRestored;
+    private int silentLastSavedFolderId = Integer.MIN_VALUE;
     private java.util.Set<Long> silentLastKnownLockedChats;
+
+    // SilentGram: immersive scroll auto-hide for top folder tabs & bottom main tabs.
+    // Smoothly squeezes both bars inward toward center while scrolling up or down,
+    // then glides them back in automatically ~2.5s after scrolling stops.
+    private boolean silentScrollBarsHidden;
+    private float silentScrollBarsFactor = 1f;
+    private float silentLastBaseFilterFactor = -1f;
+    private int silentScrollAccumDy;
+    private ValueAnimator silentScrollBarsAnimator;
+    private final Runnable silentScrollBarsRestoreRunnable = () -> setSilentScrollBarsHidden(false);
+
+    private void setSilentScrollBarsHidden(boolean hidden) {
+        if (onlySelect || folderId != 0 || communityId != 0 || initialDialogsType != DIALOGS_TYPE_DEFAULT) {
+            hidden = false;
+        }
+        if (searching) {
+            hidden = false;
+        }
+        if (silentScrollBarsHidden == hidden) {
+            return;
+        }
+        silentScrollBarsHidden = hidden;
+        if (!hidden) {
+            AndroidUtilities.cancelRunOnUIThread(silentScrollBarsRestoreRunnable);
+        }
+        checkUi_mainTabsVisible();
+        if (silentScrollBarsAnimator != null) {
+            silentScrollBarsAnimator.cancel();
+        }
+        final float target = hidden ? 0f : 1f;
+        silentScrollBarsAnimator = ValueAnimator.ofFloat(silentScrollBarsFactor, target);
+        silentScrollBarsAnimator.setDuration(hidden ? 260 : 340);
+        silentScrollBarsAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
+        silentScrollBarsAnimator.addUpdateListener(anim -> {
+            silentScrollBarsFactor = (float) anim.getAnimatedValue();
+            applySilentScrollBarsToFilterTabs();
+        });
+        silentScrollBarsAnimator.start();
+    }
+
+    private void applySilentScrollBarsToFilterTabs() {
+        if (filterTabsView == null) {
+            return;
+        }
+        final float baseFactor = getFilterTabsVisibilityFactor(true);
+        final float effectiveAlpha = baseFactor * silentScrollBarsFactor;
+        final float baseScale = lerp(0.98f, 1f, baseFactor);
+        final float scrollScaleX = lerp(0.70f, 1f, silentScrollBarsFactor);
+        final float scrollScaleY = lerp(0.84f, 1f, silentScrollBarsFactor);
+        if (filterTabsView.getWidth() > 0) {
+            filterTabsView.setPivotX(filterTabsView.getWidth() / 2f);
+            filterTabsView.setPivotY(0f);
+        }
+        filterTabsView.setAlpha(effectiveAlpha);
+        filterTabsView.setScaleX(baseScale * scrollScaleX);
+        filterTabsView.setScaleY(baseScale * scrollScaleY);
+        filterTabsView.setVisibility(effectiveAlpha > 0.01f ? View.VISIBLE : View.GONE);
+        updateContextViewPosition();
+    }
 
     private android.content.SharedPreferences silentPrefs() {
         return ApplicationLoader.applicationContext.getSharedPreferences("silentgram", android.content.Context.MODE_PRIVATE);
     }
 
     private void silentSaveLastFolder(int filterId) {
+        silentSaveLastFolder(filterId, false);
+    }
+
+    private void silentSaveLastFolder(int filterId, boolean sync) {
         if (onlySelect || folderId != 0 || communityId != 0 || initialDialogsType != DIALOGS_TYPE_DEFAULT) {
             return;
         }
-        silentPrefs().edit().putInt(SILENT_LAST_FOLDER_KEY + "_" + currentAccount, filterId).apply();
+        if (silentLastSavedFolderId == filterId && !sync) {
+            return;
+        }
+        silentLastSavedFolderId = filterId;
+        android.content.SharedPreferences.Editor editor = silentPrefs().edit().putInt(SILENT_LAST_FOLDER_KEY + "_" + currentAccount, filterId);
+        if (sync) {
+            editor.commit();
+        } else {
+            editor.apply();
+        }
     }
 
     private int silentCurrentFilterId() {
@@ -7428,9 +7519,14 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     @Override
     public void onPause() {
         super.onPause();
-        // SilentGram: persist the current folder tab (item 18) — this is
-        // what survives the app being swiped out of the background.
-        silentSaveLastFolder(silentCurrentFilterId());
+        // SilentGram: persist the current folder tab (item 18) only once initial
+        // cold-launch restore has completed so a quick pause never overwrites it with 0.
+        if (silentLastFolderRestored) {
+            silentSaveLastFolder(silentCurrentFilterId(), true);
+        }
+        if (silentScrollBarsHidden) {
+            setSilentScrollBarsHidden(false);
+        }
         if (storiesBulletin != null) {
             storiesBulletin.hide();
             storiesBulletin = null;
@@ -7495,9 +7591,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 fragmentSearchFieldWatcher.toggleSearch(false);
                 fragmentSearchField.editText.clearFocus();
             }
-            return false;
-        } else if (filterTabsView != null && filterTabsView.getVisibility() == View.VISIBLE && !tabsAnimationInProgress && !filterTabsView.isAnimatingIndicator() && !startedTracking && !filterTabsView.isFirstTabSelected()) {
-            if (invoked) filterTabsView.selectFirstTab();
             return false;
         } else if (commentView != null && commentView.isPopupShowing()) {
             if (invoked) commentView.hidePopup(true);
@@ -14233,15 +14326,23 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private void checkUi_filterTabsVisible() {
         final float factor = getFilterTabsVisibilityFactor(true);
         if (filterTabsView != null) {
-            final boolean alphaChanged = filterTabsView.getAlpha() != factor;
+            final boolean baseChanged = silentLastBaseFilterFactor != factor;
+            silentLastBaseFilterFactor = factor;
 
+            final float effectiveAlpha = factor * silentScrollBarsFactor;
             final float s = lerp(0.98f, 1f, factor);
-            filterTabsView.setAlpha(factor);
-            filterTabsView.setScaleX(s);
-            filterTabsView.setScaleY(s);
-            filterTabsView.setVisibility(factor > 0 ? View.VISIBLE : View.GONE);
+            final float sx = lerp(0.70f, 1f, silentScrollBarsFactor);
+            final float sy = lerp(0.84f, 1f, silentScrollBarsFactor);
+            if (filterTabsView.getWidth() > 0) {
+                filterTabsView.setPivotX(filterTabsView.getWidth() / 2f);
+                filterTabsView.setPivotY(0f);
+            }
+            filterTabsView.setAlpha(effectiveAlpha);
+            filterTabsView.setScaleX(s * sx);
+            filterTabsView.setScaleY(s * sy);
+            filterTabsView.setVisibility(effectiveAlpha > 0.01f ? View.VISIBLE : View.GONE);
 
-            if (alphaChanged && viewPages[0] != null) {
+            if (baseChanged && viewPages[0] != null) {
                 viewPages[0].listView.requestLayout();
             }
         }
@@ -14249,7 +14350,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void checkUi_mainTabsVisible() {
-        final boolean mainTabsVisible = !searching && (blurredView == null || blurredView.getBackground() == null || blurredView.getAlpha() < 0.01f || blurredView.getVisibility() == View.GONE);
+        if (searching && silentScrollBarsHidden) {
+            setSilentScrollBarsHidden(false);
+        }
+        final boolean mainTabsVisible = !searching && !silentScrollBarsHidden && (blurredView == null || blurredView.getBackground() == null || blurredView.getAlpha() < 0.01f || blurredView.getVisibility() == View.GONE);
         if (mainTabsActivityController != null) {
             mainTabsActivityController.setTabsVisible(mainTabsVisible);
         }

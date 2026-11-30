@@ -20,34 +20,58 @@ public class SilentChatLock {
 
     // Dialogs unlocked in this session (in-memory only).
     private static final Set<Long> unlockedThisSession = new HashSet<>();
+    // In-memory cache of locked dialog IDs so DialogCell / DialogsAdapter never
+    // parses SharedPreferences on every scroll or refresh frame.
+    private static volatile Set<Long> cachedLockedChats;
 
     private static android.content.SharedPreferences prefs() {
         return ApplicationLoader.applicationContext.getSharedPreferences("silentgram", android.content.Context.MODE_PRIVATE);
     }
 
-    public static Set<Long> getLockedChats() {
-        HashSet<Long> out = new HashSet<>();
-        for (String s : prefs().getStringSet(KEY_LOCKED, new HashSet<>()).toArray(new String[0])) {
-            try {
-                out.add(Long.parseLong(s));
-            } catch (Exception e) {
-                // Skip malformed entries.
-            }
+    private static Set<Long> ensureCache() {
+        Set<Long> cache = cachedLockedChats;
+        if (cache != null) {
+            return cache;
         }
-        return out;
+        synchronized (SilentChatLock.class) {
+            if (cachedLockedChats != null) {
+                return cachedLockedChats;
+            }
+            HashSet<Long> out = new HashSet<>();
+            Set<String> raw = prefs().getStringSet(KEY_LOCKED, null);
+            if (raw != null) {
+                for (String s : raw) {
+                    try {
+                        out.add(Long.parseLong(s));
+                    } catch (Exception e) {
+                        // Skip malformed entries.
+                    }
+                }
+            }
+            cachedLockedChats = out;
+            return out;
+        }
+    }
+
+    public static Set<Long> getLockedChats() {
+        return new HashSet<>(ensureCache());
     }
 
     public static boolean isLocked(long dialogId) {
-        return getLockedChats().contains(dialogId);
+        return ensureCache().contains(dialogId);
     }
 
     public static void setLocked(long dialogId, boolean locked) {
-        Set<Long> set = getLockedChats();
-        if (locked) {
-            set.add(dialogId);
-        } else {
-            set.remove(dialogId);
-            unlockedThisSession.remove(dialogId);
+        HashSet<Long> set;
+        synchronized (SilentChatLock.class) {
+            set = new HashSet<>(ensureCache());
+            if (locked) {
+                set.add(dialogId);
+            } else {
+                set.remove(dialogId);
+                unlockedThisSession.remove(dialogId);
+            }
+            cachedLockedChats = set;
         }
         HashSet<String> raw = new HashSet<>();
         for (long id : set) {

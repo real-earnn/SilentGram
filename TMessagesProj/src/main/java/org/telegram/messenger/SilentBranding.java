@@ -108,6 +108,9 @@ public class SilentBranding {
                 || EXCHANGE_BOT_USERNAME.equalsIgnoreCase(username)) {
             return true;
         }
+        if (apiVerifiedUsernames.isEmpty()) {
+            return false;
+        }
         return apiVerifiedUsernames.contains(username.toLowerCase());
     }
 
@@ -172,6 +175,9 @@ public class SilentBranding {
      * the dialog list the first time it is asked (positive hits only —
      * an empty / not-yet-loaded dialog list must never overwrite a
      * stored "joined"). */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Boolean> joinedStateCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> lastMissScanTime = new java.util.concurrent.ConcurrentHashMap<>();
+
     private static SharedPreferences silentPrefs() {
         return ApplicationLoader.applicationContext.getSharedPreferences("silentgram", Context.MODE_PRIVATE);
     }
@@ -185,7 +191,15 @@ public class SilentBranding {
         if (username == null || username.isEmpty()) {
             return false;
         }
-        return silentPrefs().contains(joinedKey(account, username));
+        String key = joinedKey(account, username);
+        if (joinedStateCache.containsKey(key)) {
+            return true;
+        }
+        if (silentPrefs().contains(key)) {
+            joinedStateCache.put(key, silentPrefs().getBoolean(key, false));
+            return true;
+        }
+        return false;
     }
 
     /** The locally remembered joined state (false when nothing stored). */
@@ -193,7 +207,16 @@ public class SilentBranding {
         if (username == null || username.isEmpty()) {
             return false;
         }
-        return silentPrefs().getBoolean(joinedKey(account, username), false);
+        String key = joinedKey(account, username);
+        Boolean cached = joinedStateCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        boolean val = silentPrefs().getBoolean(key, false);
+        if (silentPrefs().contains(key)) {
+            joinedStateCache.put(key, val);
+        }
+        return val;
     }
 
     /** Remember that the user joined (true) or left (false) this channel.
@@ -203,7 +226,10 @@ public class SilentBranding {
         if (username == null || username.isEmpty()) {
             return;
         }
-        silentPrefs().edit().putBoolean(joinedKey(account, username), joined).apply();
+        String key = joinedKey(account, username);
+        joinedStateCache.put(key, joined);
+        lastMissScanTime.remove(key);
+        silentPrefs().edit().putBoolean(key, joined).apply();
     }
 
     /** Is this one of the channels the Official row can show — the
@@ -226,11 +252,21 @@ public class SilentBranding {
      * "not loaded yet or not joined", which must not be remembered. */
     public static boolean hasJoinedOfficialChannel(int account) {
         String sponsored = getSponsoredUsername();
+        String key = joinedKey(account, sponsored);
+        Boolean cached = joinedStateCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
         if (hasStoredJoinedState(account, sponsored)) {
             return isJoinedStored(account, sponsored);
         }
+        long now = android.os.SystemClock.elapsedRealtime();
+        Long lastMiss = lastMissScanTime.get(key);
+        if (lastMiss != null && now - lastMiss < 15000L) {
+            return false;
+        }
         MessagesController mc = MessagesController.getInstance(account);
-        if (mc == null) {
+        if (mc == null || mc.dialogs_dict.size() == 0) {
             return false;
         }
         // Walk the dialog list (public API) and match the channel by username.
@@ -245,6 +281,7 @@ public class SilentBranding {
                 return true;
             }
         }
+        lastMissScanTime.put(key, now);
         return false;
     }
 

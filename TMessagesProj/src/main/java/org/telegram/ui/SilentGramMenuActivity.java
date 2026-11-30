@@ -178,17 +178,7 @@ public class SilentGramMenuActivity extends BaseFragment {
                 0xFFEA580C, R.drawable.msg_edit,
                 LocaleController.getString(R.string.SilentNotesTitle),
                 LocaleController.getString(R.string.SilentMenuNotesSub),
-                () -> presentFragment(new SilentNotesActivity()), true);
-        addNavRow(toolsCard, context,
-                0xFFDC2626, R.drawable.msg_delete,
-                LocaleController.getString(R.string.SilentDeletedChatsTitle),
-                LocaleController.getString(R.string.SilentMenuDeletedChatsSub),
-                () -> presentFragment(new SilentDeletedChatsActivity()), true);
-        addNavRow(toolsCard, context,
-                0xFF4F46E5, R.drawable.msg_log,
-                LocaleController.getString(R.string.SilentHistoryTitle),
-                LocaleController.getString(R.string.SilentMenuHistorySub),
-                () -> presentFragment(new SilentAllHistoryActivity()), false);
+                () -> presentFragment(new SilentNotesActivity()), false);
 
         // 4. Developer — standalone section right below Tools.
         addSectionTitle(content, context, LocaleController.getString(R.string.SilentSectionDeveloper));

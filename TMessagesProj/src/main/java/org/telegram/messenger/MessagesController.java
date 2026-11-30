@@ -14456,6 +14456,7 @@ public class MessagesController extends BaseController implements NotificationCe
                         FileLog.d("processDialogsUpdate " + key);
                     }
                     TLRPC.Dialog value = new_dialogs_dict.valueAt(a);
+                    SilentGhostReadStore.applyToServerDialog(currentAccount, value);
                     TLRPC.Dialog currentDialog = dialogs_dict.get(key);
                     ArrayList<MessageObject> newMsgs = new_dialogMessage.get(value.id);
                     if (currentDialog == null) {
@@ -14699,10 +14700,6 @@ public class MessagesController extends BaseController implements NotificationCe
         if (messageObject.scheduled) {
             return;
         }
-        if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()
-                && messageObject.getDialogId() != getUserConfig().getClientUserId()) {
-            return;
-        }
         ArrayList<Integer> arrayList = new ArrayList<>();
         if (messageObject.messageOwner.mentioned) {
             getMessagesStorage().markMentionMessageAsRead(-messageObject.messageOwner.peer_id.channel_id, messageObject.getId(), messageObject.getDialogId());
@@ -14711,6 +14708,11 @@ public class MessagesController extends BaseController implements NotificationCe
         long dialogId = messageObject.getDialogId();
         getMessagesStorage().markMessagesContentAsRead(dialogId, arrayList, 0, 0);
         getNotificationCenter().postNotificationName(NotificationCenter.messagesReadContent, dialogId, arrayList);
+        // SilentGram Ghost Mode: clear locally for our own view, but do NOT notify Telegram's servers.
+        if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()
+                && dialogId != getUserConfig().getClientUserId()) {
+            return;
+        }
         if (messageObject.getId() < 0) {
             markMessageAsRead(messageObject.getDialogId(), messageObject.messageOwner.random_id, Integer.MIN_VALUE);
         } else {
@@ -14739,6 +14741,10 @@ public class MessagesController extends BaseController implements NotificationCe
 
     public void markMentionMessageAsRead(int mid, long channelId, long did) {
         getMessagesStorage().markMentionMessageAsRead(-channelId, mid, did);
+        if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()
+                && did != getUserConfig().getClientUserId()) {
+            return;
+        }
         if (channelId != 0) {
             TLRPC.TL_channels_readMessageContents req = new TLRPC.TL_channels_readMessageContents();
             req.channel = getInputChannel(channelId);
@@ -14973,6 +14979,9 @@ public class MessagesController extends BaseController implements NotificationCe
             return;
         }
         getMessagesStorage().resetMentionsCount(dialogId, topicId, 0);
+        if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()) {
+            return;
+        }
         TLRPC.TL_messages_readMentions req = new TLRPC.TL_messages_readMentions();
         req.peer = getInputPeer(dialogId);
         if (topicId != 0) {
@@ -14983,10 +14992,8 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public void markDialogAsRead(long dialogId, int maxPositiveId, int maxNegativeId, int maxDate, boolean popup, long threadId, int countDiff, boolean readNow, int scheduledCount) {
-        if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()
-                && dialogId != getUserConfig().getClientUserId()) {
-            return;
-        }
+        final boolean silentGhostActive = org.telegram.utils.settings.SharedSettings.silentGhostMode.get()
+                && dialogId != getUserConfig().getClientUserId();
         boolean createReadTask;
 
         if (threadId != 0) {
@@ -15002,11 +15009,19 @@ public class MessagesController extends BaseController implements NotificationCe
                     value = 0;
                 }
                 dialogs_read_inbox_max.put(dialogId, Math.max(value, maxPositiveId));
+                if (silentGhostActive) {
+                    SilentGhostReadStore.recordLocalRead(currentAccount, dialogId, maxPositiveId);
+                } else {
+                    SilentGhostReadStore.clear(currentAccount, dialogId);
+                }
 
                 getMessagesStorage().processPendingRead(dialogId, maxPositiveId, maxNegativeId, scheduledCount);
                 getMessagesStorage().getStorageQueue().postRunnable(() -> AndroidUtilities.runOnUIThread(() -> {
                     TLRPC.Dialog dialog = dialogs_dict.get(dialogId);
                     if (dialog != null) {
+                        if (maxPositiveId > dialog.read_inbox_max_id) {
+                            dialog.read_inbox_max_id = maxPositiveId;
+                        }
                         int prevCount = dialog.unread_count;
                         if (countDiff == 0 || maxPositiveId >= dialog.top_message) {
                             dialog.unread_count = 0;
@@ -15089,11 +15104,15 @@ public class MessagesController extends BaseController implements NotificationCe
                     getNotificationsController().processDialogsUpdateRead(dialogsToUpdate);
                 }));
 
-                if (chat != null && chat.ttl > 0) {
+                if (!silentGhostActive && chat != null && chat.ttl > 0) {
                     int serverTime = Math.max(getConnectionsManager().getCurrentTime(), maxDate);
                     getMessagesStorage().createTaskForSecretChat(chat.id, maxDate, serverTime, 0, null);
                 }
             }
+        }
+
+        if (silentGhostActive) {
+            return;
         }
 
         final long monoForumPeerId;

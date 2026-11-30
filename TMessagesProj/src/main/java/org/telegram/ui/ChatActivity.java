@@ -563,6 +563,7 @@ public class ChatActivity extends BaseFragment implements
         silentJumpFirstVisible = visible;
         silentJumpFirstButton.animate().cancel();
         if (visible) {
+            updatePagedownButtonsPosition();
             silentJumpFirstButton.setVisibility(View.VISIBLE);
             if (animated) {
                 silentJumpFirstButton.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start();
@@ -7439,7 +7440,7 @@ public class ChatActivity extends BaseFragment implements
                 scrollToMessageId(1, 0, false, 0, true, 0);
             });
             contentView.addView(silentJumpFirstButton, indexToAdd >= 0 ? indexToAdd + 1 : -1,
-                    LayoutHelper.createFrame(44, 44, Gravity.RIGHT | Gravity.BOTTOM, 0, 0, 10, 74));
+                    LayoutHelper.createFrame(44, 44, Gravity.RIGHT | Gravity.BOTTOM, 0, 0, 7, 10));
         }
 
         // SilentGram G6 (H10): small floating button on the RIGHT edge,
@@ -12279,6 +12280,9 @@ public class ChatActivity extends BaseFragment implements
                 - getTopicTabsSideSize(TopicsTabsView.Position.BOTTOM)
                 - dp(ChatInputViewsContainer.INPUT_BUBBLE_BOTTOM + 4);
             sideControlsButtonsLayout.setTranslationY(baseTranslationY2);
+            if (silentJumpFirstButton != null) {
+                silentJumpFirstButton.setTranslationY(baseTranslationY2);
+            }
         }
 
         if (suggestEmojiPanel != null) {
