@@ -491,7 +491,7 @@ public class SilentGramLog {
         }
     }
 
-    /** Reads the first ~100 KB of the native tombstone, if any, into the ring. Never throws. */
+    /** Reads the first ~512 KB of the native tombstone, if any, into the ring. Never throws. */
     private static void logTombstone(ApplicationExitInfo info) {
         InputStream in = null;
         try {
@@ -500,7 +500,7 @@ public class SilentGramLog {
                 log("I", "----- previous exit tombstone: none -----");
                 return;
             }
-            byte[] buf = new byte[100 * 1024];
+            byte[] buf = new byte[512 * 1024];
             int total = 0;
             int n;
             while (total < buf.length && (n = in.read(buf, total, buf.length - total)) > 0) {
