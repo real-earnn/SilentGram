@@ -6874,7 +6874,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         if (onlySelect || folderId != 0 || communityId != 0 || initialDialogsType != DIALOGS_TYPE_DEFAULT) {
             return;
         }
-        silentPrefs().edit().putInt(SILENT_LAST_FOLDER_KEY, filterId).apply();
+        silentPrefs().edit().putInt(SILENT_LAST_FOLDER_KEY + "_" + currentAccount, filterId).apply();
     }
 
     private int silentCurrentFilterId() {
@@ -6889,16 +6889,26 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         return filters.get(index).id;
     }
 
-    private void silentRestoreLastFolder() {
+    private boolean silentRestoreLastFolder() {
         if (silentLastFolderRestored || onlySelect || folderId != 0 || communityId != 0 || initialDialogsType != DIALOGS_TYPE_DEFAULT) {
-            return;
+            return false;
         }
-        silentLastFolderRestored = true;
-        int savedId = silentPrefs().getInt(SILENT_LAST_FOLDER_KEY, 0);
+        int savedId = silentPrefs().getInt(SILENT_LAST_FOLDER_KEY + "_" + currentAccount, -1);
+        if (savedId == -1) {
+            // Migrate legacy single-account key if present.
+            savedId = silentPrefs().getInt(SILENT_LAST_FOLDER_KEY, 0);
+        }
         if (savedId == 0) {
-            return;
+            silentLastFolderRestored = true;
+            return false;
         }
         ArrayList<MessagesController.DialogFilter> filters = getMessagesController().getDialogFilters();
+        if (filters == null || filters.size() <= 1) {
+            // Custom folders have not finished loading yet on cold launch —
+            // keep silentLastFolderRestored = false so we restore as soon as
+            // dialogFiltersUpdated arrives, without wiping savedId to 0.
+            return false;
+        }
         int index = -1;
         for (int i = 0; i < filters.size(); i++) {
             if (filters.get(i).id == savedId) {
@@ -6906,14 +6916,26 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 break;
             }
         }
+        silentLastFolderRestored = true;
         if (index <= 0 || filters.get(index).locked) {
-            return;
+            return false;
         }
         viewPages[0].selectedType = index;
         if (filterTabsView != null) {
-            filterTabsView.selectTabWithStableId(filters.get(index).localId);
-            filterTabsView.selectTabWithId(index, 1.0f);
+            final int targetIndex = index;
+            final int targetLocalId = filters.get(index).localId;
+            filterTabsView.selectTabWithStableId(targetLocalId);
+            filterTabsView.selectTabWithId(targetIndex, 1.0f);
+            filterTabsView.post(() -> {
+                if (filterTabsView != null) {
+                    FilterTabsView.Tab tab = filterTabsView.getTab(targetIndex);
+                    if (tab != null) {
+                        filterTabsView.scrollToTab(tab, targetIndex);
+                    }
+                }
+            });
         }
+        return true;
     }
 
     public void switchToCurrentSelectedMode(boolean animated) {
@@ -6925,8 +6947,12 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             return;
         }
         MessagesController.DialogFilter filter = getMessagesController().getDialogFilters().get(viewPages[a].selectedType);
-        // SilentGram: persist the folder tab whenever it changes (item 18).
-        silentSaveLastFolder(filter.id);
+        // SilentGram: persist the folder tab whenever the user switches tabs
+        // (only after initial cold-launch restore has had a chance to run).
+        if (silentLastFolderRestored || animated) {
+            silentLastFolderRestored = true;
+            silentSaveLastFolder(filter.id);
+        }
         if (filter.isDefault()) {
             viewPages[a].dialogsType = initialDialogsType;
             viewPages[a].listView.updatePullState();
@@ -7027,6 +7053,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 if (updateCurrentTab) {
                     // SilentGram: reopen on the last folder tab (item 18).
                     silentRestoreLastFolder();
+                    switchToCurrentSelectedMode(false);
+                } else if (!silentLastFolderRestored && silentRestoreLastFolder()) {
                     switchToCurrentSelectedMode(false);
                 }
                 if (filterTabsView.isLocked(filterTabsView.getCurrentTabId())) {
