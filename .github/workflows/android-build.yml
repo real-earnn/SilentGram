@@ -177,6 +177,7 @@ jobs:
           retention-days: 30
 
       - name: Create Release (AAB + APK)
+        if: github.ref == 'refs/heads/master'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.name }}
@@ -207,7 +208,7 @@ jobs:
       # Bump the version for the NEXT build and commit it back. Pushing with
       # GITHUB_TOKEN does not trigger a new workflow run, so no build loop.
       - name: Bump version for next build
-        if: success()
+        if: success() && github.ref == 'refs/heads/master'
         run: |
           CODE=${{ steps.version.outputs.code }}
           NAME=${{ steps.version.outputs.name }}
@@ -229,6 +230,7 @@ jobs:
       # manual upload needed. Placed AFTER the version bump on purpose, so
       # a failed upload can never block the next version.
       - name: Upload AAB to Play internal track
+        if: github.ref == 'refs/heads/master'
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}

@@ -103,23 +103,41 @@ public class VoIPHelper {
 			return;
 		}
 
-		if (Build.VERSION.SDK_INT >= 23) {
-			int code;
-			ArrayList<String> permissions = new ArrayList<>();
-			if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-				permissions.add(Manifest.permission.RECORD_AUDIO);
-			}
-			if (videoCall && activity.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-				permissions.add(Manifest.permission.CAMERA);
-			}
-			if (permissions.isEmpty()) {
-				initiateCall(user, null, null, videoCall, canVideoCall, false, null, activity, null, accountInstance);
+		Runnable proceed = () -> {
+			if (Build.VERSION.SDK_INT >= 23) {
+				ArrayList<String> permissions = new ArrayList<>();
+				if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+					permissions.add(Manifest.permission.RECORD_AUDIO);
+				}
+				if (videoCall && activity.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+					permissions.add(Manifest.permission.CAMERA);
+				}
+				if (permissions.isEmpty()) {
+					initiateCall(user, null, null, videoCall, canVideoCall, false, null, activity, null, accountInstance);
+				} else {
+					activity.requestPermissions(permissions.toArray(new String[0]), videoCall ? 102 : 101);
+				}
 			} else {
-				activity.requestPermissions(permissions.toArray(new String[0]), videoCall ? 102 : 101);
+				initiateCall(user, null, null, videoCall, canVideoCall, false, null, activity, null, accountInstance);
 			}
-		} else {
-			initiateCall(user, null, null, videoCall, canVideoCall, false, null, activity, null, accountInstance);
+		};
+
+		if (org.telegram.utils.settings.SharedSettings.silentConfirmCall.get()) {
+			String name = org.telegram.messenger.UserObject.getUserName(user);
+			AlertDialog.Builder confirm = new AlertDialog.Builder(activity)
+					.setTitle(LocaleController.getString(R.string.SilentConfirmCallDialogTitle))
+					.setMessage(LocaleController.formatString(videoCall ? R.string.SilentConfirmVideoCallDialogMsg : R.string.SilentConfirmCallDialogMsg, name))
+					.setPositiveButton(LocaleController.getString(R.string.SilentConfirmCallAction), (d, w) -> proceed.run())
+					.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+			try {
+				confirm.show();
+			} catch (Exception e) {
+				FileLog.e(e);
+				proceed.run();
+			}
+			return;
 		}
+		proceed.run();
 	}
 
 	public static void startCall(TLRPC.Chat chat, TLRPC.InputPeer peer, String hash, boolean createCall, Activity activity, BaseFragment fragment, AccountInstance accountInstance) {
@@ -146,6 +164,22 @@ public class VoIPHelper {
 				bldr.show();
 			} catch (Exception e) {
 				FileLog.e(e);
+			}
+			return;
+		}
+
+		if (org.telegram.utils.settings.SharedSettings.silentConfirmCall.get() && chat != null) {
+			AlertDialog.Builder confirm = new AlertDialog.Builder(activity)
+					.setTitle(LocaleController.getString(R.string.SilentConfirmCallDialogTitle))
+					.setMessage(LocaleController.formatString(R.string.SilentConfirmCallDialogMsg, chat.title != null ? chat.title : ""))
+					.setPositiveButton(LocaleController.getString(R.string.SilentConfirmCallAction), (d, w) ->
+							initiateCall(null, chat, hash, false, false, createCall, checkJoiner, activity, fragment, accountInstance))
+					.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+			try {
+				confirm.show();
+			} catch (Exception e) {
+				FileLog.e(e);
+				initiateCall(null, chat, hash, false, false, createCall, checkJoiner, activity, fragment, accountInstance);
 			}
 			return;
 		}

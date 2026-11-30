@@ -146,16 +146,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     private final HashMap<String, Boolean> waitingForCallback = new HashMap<>();
     private final HashMap<String, List<String>> waitingForCallbackMap = new HashMap<>();
 
-    // SilentGram v2.0.36: a getBotCallbackAnswer RPC has no client-side timeout
-    // upstream, and the native layer retries generic requests forever. A lost
-    // response leaves the button spinner spinning forever — the waitingForCallback
-    // key is only cleared by a response, an error, or a message edit. Bound every
-    // callback: 10s without a server ack, up to 2 tries total. The retry is only
-    // sent while the request is provably un-acked (it never reached the server),
-    // so a retried callback can never double-execute a bot action. Once acked,
-    // the request stays pending until the bot answers — a slow bot is not cut.
+    // SilentGram: retry every bot callback forever on a 10s timeout without server ack,
+    // until the user cancels (chat closed, message edited, logout) or the bot answers.
     private static final long BOT_CALLBACK_TIMEOUT_MS = 10000;
-    private static final int BOT_CALLBACK_MAX_ATTEMPTS = 2;
 
     private static class BotCallbackState {
         TLObject request;
@@ -217,16 +210,29 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         if (botCallbackStates.get(key) != state) {
             return;
         }
-        if (state.attempts < BOT_CALLBACK_MAX_ATTEMPTS) {
-            FileLog.d("bot callback timeout, retrying key=" + key + " attempt=" + (state.attempts + 1));
+        FileLog.d("bot callback timeout, retrying key=" + key + " attempt=" + (state.attempts + 1));
+        getConnectionsManager().cancelRequest(state.reqId, true);
+        sendBotCallbackRequest(key, state.keys, state.request, state.delegate);
+    }
+
+    public void cancelBotCallback(String key) {
+        BotCallbackState state = botCallbackStates.remove(key);
+        if (state != null) {
+            cancelBotCallbackTimeout(state);
             getConnectionsManager().cancelRequest(state.reqId, true);
-            sendBotCallbackRequest(key, state.keys, state.request, state.delegate);
-        } else {
-            FileLog.d("bot callback timeout, giving up key=" + key);
-            botCallbackStates.remove(key);
-            waitingForCallback.remove(key);
             if (state.keys != null) {
                 state.keys.remove(key);
+            }
+        }
+        waitingForCallback.remove(key);
+    }
+
+    public void cancelBotCallbacksForDialog(long dialogId) {
+        String prefix = dialogId + "_";
+        ArrayList<String> keys = new ArrayList<>(botCallbackStates.keySet());
+        for (String key : keys) {
+            if (key.startsWith(prefix)) {
+                cancelBotCallback(key);
             }
         }
     }
@@ -1081,6 +1087,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         uploadMessages.clear();
         uploadingMessagesIdDialogs.clear();
         waitingForLocation.clear();
+        for (String key : new ArrayList<>(botCallbackStates.keySet())) {
+            cancelBotCallback(key);
+        }
         waitingForCallback.clear();
         waitingForVote.clear();
         importingHistoryFiles.clear();
@@ -3975,8 +3984,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         if (message != null && message.reply_markup != null) {
             List<String> keys = waitingForCallbackMap.remove(message.dialog_id + "_" + message.id);
             if (keys != null) {
-                for (String key : keys) {
-                    waitingForCallback.remove(key);
+                for (String key : new ArrayList<>(keys)) {
+                    cancelBotCallback(key);
                 }
             }
         }

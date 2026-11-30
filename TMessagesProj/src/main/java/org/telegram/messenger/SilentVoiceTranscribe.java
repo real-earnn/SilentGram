@@ -335,6 +335,26 @@ public class SilentVoiceTranscribe {
                         }
                     }
                     if (file.exists() && file.length() > 0 && file.length() <= GROQ_MAX_FILE_BYTES) {
+                        // SilentGram Hybrid Offline Voice-to-Text: try Telegram 13.3.1
+                        // on-device tinyasr first when enabled & a downloaded model supports
+                        // the language (zero API cost). If model is missing, unsupported
+                        // language, or empty result, seamlessly fall back to Groq Whisper.
+                        String offlineText = tryOfflineAsr(msg, file.getAbsolutePath());
+                        if (!TextUtils.isEmpty(offlineText)) {
+                            final String finalOffline = offlineText;
+                            AndroidUtilities.runOnUIThread(() -> {
+                                if (!dialog.isShowing()) {
+                                    return;
+                                }
+                                transcript[0] = finalOffline;
+                                recordVttResult("offline_asr", finalOffline, null);
+                                resultView.setText(finalOffline);
+                                if (dialog.getButton(DialogInterface.BUTTON_POSITIVE) != null) {
+                                    dialog.getButton(DialogInterface.BUTTON_POSITIVE).setEnabled(true);
+                                }
+                            });
+                            return;
+                        }
                         String filename = FileLoader.getDocumentFileName(document);
                         if (TextUtils.isEmpty(filename)) {
                             filename = "voice.ogg";
@@ -391,6 +411,79 @@ public class SilentVoiceTranscribe {
                 }
             });
         }, "silent-groq-transcribe").start();
+    }
+
+    /**
+     * Try Telegram 13.3.1's on-device tinyasr first when Hybrid Offline VTT is
+     * enabled and an offline model is already downloaded. Returns null on
+     * missing model, unsupported language, timeout, or error so caller falls
+     * back cleanly to the Groq Whisper relay.
+     */
+    private static String tryOfflineAsr(MessageObject msg, String path) {
+        try {
+            if (!org.telegram.utils.settings.SharedSettings.silentHybridVoiceToText.get()) {
+                return null;
+            }
+            if (!org.telegram.ui.Dictation.DictationAsr.isSupported()) {
+                return null;
+            }
+            if (!org.telegram.ui.Dictation.DictationAsr.fitsLocalTranscription(msg.getDuration())) {
+                return null;
+            }
+            boolean anyModel = false;
+            org.telegram.ui.Dictation.DictationAsr.Model[] models = org.telegram.ui.Dictation.DictationAsr.models();
+            if (models != null) {
+                for (org.telegram.ui.Dictation.DictationAsr.Model m : models) {
+                    if (org.telegram.ui.Dictation.DictationAsr.isDownloaded(m)) {
+                        anyModel = true;
+                        break;
+                    }
+                }
+            }
+            if (!anyModel) {
+                return null;
+            }
+            final org.telegram.ui.Dictation.DictationAsr.Route route = org.telegram.ui.Dictation.DictationAsr.route(
+                    org.telegram.ui.Dictation.DictationLanguages.collectForFile(msg.getDialogId()), false);
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            final String[] out = new String[1];
+            final Runnable[] cancelRef = new Runnable[1];
+            AndroidUtilities.runOnUIThread(() -> {
+                try {
+                    cancelRef[0] = org.telegram.ui.Dictation.DictationAsr.transcribeFile(path, route, new org.telegram.ui.Dictation.DictationAsr.FileListener() {
+                        @Override
+                        public void onModelMissing() {
+                            out[0] = null;
+                            latch.countDown();
+                        }
+
+                        @Override
+                        public void onText(String text, int[] words, boolean done) {
+                            if (done) {
+                                out[0] = text != null ? text.trim() : null;
+                                latch.countDown();
+                            }
+                        }
+                    });
+                } catch (Throwable e) {
+                    FileLog.e(e);
+                    latch.countDown();
+                }
+            });
+            boolean finished = latch.await(30, java.util.concurrent.TimeUnit.SECONDS);
+            if (!finished) {
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (cancelRef[0] != null) {
+                        cancelRef[0].run();
+                    }
+                });
+                return null;
+            }
+            return TextUtils.isEmpty(out[0]) ? null : out[0];
+        } catch (Throwable e) {
+            FileLog.e(e);
+            return null;
+        }
     }
 
     /**

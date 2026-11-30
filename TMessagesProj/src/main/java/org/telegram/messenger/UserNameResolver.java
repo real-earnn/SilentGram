@@ -18,15 +18,10 @@ public class UserNameResolver {
     private final int currentAccount;
     private final static long CACHE_TIME = 1000 * 60 * 60; //1 hour
 
-    // SilentGram: a resolveUsername RPC has no client-side timeout upstream, and the
-    // native layer retries generic requests forever (no retry cap — only downloads
-    // have one). A lost response leaves the button spinner spinning forever, and the
-    // dedup entry then blocks every later tap for the same username. Bound every
-    // resolve: 5s per attempt, one retry on a fresh request, then fail all consumers
-    // with null so the UI always gets a definitive answer (spinner dismissed, error
-    // bulletin shown) instead of hanging forever.
-    private final static long RESOLVE_TIMEOUT_MS = 5000;
-    private final static int RESOLVE_MAX_ATTEMPTS = 2;
+    // SilentGram: retry every resolve forever on a 10s timeout without server ack,
+    // cancelling and re-sending on a fresh request until the user cancels (back/dismiss)
+    // or the server responds/errors.
+    private final static long RESOLVE_TIMEOUT_MS = 10000;
 
     UserNameResolver(int currentAccount) {
         this.currentAccount = currentAccount;
@@ -144,7 +139,12 @@ public class UserNameResolver {
             for (int i = 0; i < finalConsumers.size(); i++) {
                 finalConsumers.get(i).run(peerId);
             }
-        }, ConnectionsManager.RequestFlagFailOnServerErrors));
+        }), () -> AndroidUtilities.runOnUIThread(() -> {
+            ResolveState current = resolvingStates.get(username);
+            if (current == state && state.attemptId == attemptId) {
+                cancelResolveTimeout(state);
+            }
+        }), ConnectionsManager.RequestFlagFailOnServerErrors | ConnectionsManager.RequestFlagNeedQuickAck);
         scheduleResolveTimeout(username, state);
     }
 
@@ -170,19 +170,9 @@ public class UserNameResolver {
             resolvingStates.remove(username);
             return;
         }
-        if (state.attempts < RESOLVE_MAX_ATTEMPTS) {
-            FileLog.d("resolve username timeout, retrying " + username + " attempt " + (state.attempts + 1));
-            ConnectionsManager.getInstance(currentAccount).cancelRequest(state.reqId, true);
-            sendResolveRequest(username, state);
-        } else {
-            FileLog.d("resolve username timeout, giving up " + username);
-            resolvingConsumers.remove(username);
-            resolvingStates.remove(username);
-            ArrayList<Utilities.Callback<Long>> finalConsumers = new ArrayList<>(consumers);
-            for (int i = 0; i < finalConsumers.size(); i++) {
-                finalConsumers.get(i).run(null);
-            }
-        }
+        FileLog.d("resolve username timeout, retrying " + username + " attempt " + (state.attempts + 1));
+        ConnectionsManager.getInstance(currentAccount).cancelRequest(state.reqId, true);
+        sendResolveRequest(username, state);
     }
 
     private Runnable cancelRunnable(final String username, final Utilities.Callback<Long> resolveConsumer) {

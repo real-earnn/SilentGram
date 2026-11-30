@@ -312,19 +312,29 @@ public class FileLoadOperation {
     }
 
     private void updateParams() {
-        if ((preloadPrefixSize > 0 || MessagesController.getInstance(currentAccount).getfileExperimentalParams) && !forceSmallChunk) {
+        int boost = org.telegram.utils.settings.SharedSettings.silentDownloadBoost.get();
+        if (boost >= 2 && !forceSmallChunk) {
+            // SilentGram Download Boost: Extreme
             downloadChunkSizeBig = 1024 * 512;
+            maxDownloadRequests = 12;
+            maxDownloadRequestsBig = 12;
+            maxDownloadRequestsAnimation = 8;
+        } else if ((boost == 1 || preloadPrefixSize > 0 || MessagesController.getInstance(currentAccount).getfileExperimentalParams) && !forceSmallChunk) {
+            // SilentGram Download Boost: Fast (or upstream experimental)
+            downloadChunkSizeBig = boost == 1 ? 1024 * 256 : 1024 * 512;
             maxDownloadRequests = 8;
             maxDownloadRequestsBig = 8;
+            maxDownloadRequestsAnimation = 6;
         } else {
             downloadChunkSizeBig = 1024 * 128;
             maxDownloadRequests = 4;
             maxDownloadRequestsBig = 4;
+            maxDownloadRequestsAnimation = 4;
         }
         if (isStory) {
             // On slow connections the first part of a visible story arrives sooner when parts are small.
             downloadChunkSizeBig = 1024 * 128;
-            maxDownloadRequestsBig = 8;
+            maxDownloadRequestsBig = Math.max(8, maxDownloadRequestsBig);
         }
         maxCdnParts = (int) (FileLoader.DEFAULT_MAX_FILE_SIZE / downloadChunkSizeBig);
     }
@@ -2304,16 +2314,12 @@ public class FileLoadOperation {
         FileRefController.getInstance(currentAccount).requestReference(parentObject, location, this, requestInfo);
     }
 
-    // SilentGram v2.0.36: a chunk request has no client-side timeout upstream.
-    // The native layer retries download requests on connection events, but if the
-    // connection stays up with a lost response, the chunk waits forever and the
-    // loader spins before the download even starts. Bound every chunk: 10s
-    // without a server ack, up to 2 tries total. The quick ack proves the server
-    // has the request, so an acked chunk is never cut — a long file on a slow
-    // link keeps downloading. Only a chunk with no ack at all is cut and
-    // re-sent. After 2 tries the operation fails outright instead of spinning.
+    // SilentGram: 10s stall-only chunk watchdog. Once the server acks a chunk or
+    // data is arriving, the timeout is cancelled and the active download is NEVER
+    // interrupted. Only a genuinely stalled (un-acked) chunk is cancelled and
+    // re-requested at the exact same offset so all previously downloaded bytes
+    // remain in the temp file and download resumes right where it stopped.
     private static final long CHUNK_TIMEOUT_MS = 10000;
-    private static final int CHUNK_MAX_ATTEMPTS = 2;
 
     private void sendChunkRequest(final RequestInfo requestInfo) {
         requestInfo.chunkAttempts++;
@@ -2368,19 +2374,18 @@ public class FileLoadOperation {
     }
 
     private void onChunkTimeout(final RequestInfo requestInfo, final int attemptId) {
-        if (requestInfo.chunkAttemptId != attemptId || requestInfo.chunkAcked) {
-            return;
-        }
-        if (state != stateDownloading || !requestInfos.contains(requestInfo)) {
-            return;
-        }
-        if (requestInfo.chunkAttempts < CHUNK_MAX_ATTEMPTS) {
-            FileLog.d("chunk timeout, retrying offset=" + requestInfo.offset + " attempt=" + (requestInfo.chunkAttempts + 1));
+        try {
+            if (requestInfo.chunkAttemptId != attemptId || requestInfo.chunkAcked) {
+                return;
+            }
+            if (state != stateDownloading || paused || requestInfos == null || !requestInfos.contains(requestInfo)) {
+                return;
+            }
+            FileLog.d("chunk stall timeout, resuming offset=" + requestInfo.offset + " attempt=" + (requestInfo.chunkAttempts + 1));
             ConnectionsManager.getInstance(currentAccount).cancelRequest(requestInfo.requestToken, true);
             sendChunkRequest(requestInfo);
-        } else {
-            FileLog.d("chunk timeout, giving up offset=" + requestInfo.offset);
-            onFail(false, 0);
+        } catch (Throwable e) {
+            FileLog.e(e);
         }
     }
 
