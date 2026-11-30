@@ -3028,7 +3028,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         // title (not folders, communities, search or select mode) carries
         // the drawable, so only re-assert it there.
         if (!onlySelect && folderId == 0 && communityId == 0 && !searchIsShowed && actionBar != null && !actionBar.isActionModeShowed() && statusDrawable != null) {
-            actionBar.setTitle(silentBrand(getString(R.string.AppName)), statusDrawable);
+            String title = silentBrand(getString(R.string.AppName));
+            if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()) {
+                title = title + " \uD83D\uDC7B";
+            }
+            actionBar.setTitle(title, statusDrawable);
         }
     }
 
@@ -13892,6 +13896,22 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 org.telegram.messenger.AndroidUtilities.cancelRunOnUIThread(openProxySettings);
             }
             return false;
+        });
+        // SilentGram: 1-tap Ghost Mode ON/OFF in Quick Actions menu.
+        final boolean ghostOn = org.telegram.utils.settings.SharedSettings.silentGhostMode.get();
+        io.add(R.drawable.msg_secret, getString(ghostOn ? R.string.SilentGhostModeOn : R.string.SilentGhostModeOff), () -> {
+            boolean next = !org.telegram.utils.settings.SharedSettings.silentGhostMode.get();
+            org.telegram.utils.settings.SharedSettings.silentGhostMode.set(next);
+            if (next) {
+                org.telegram.tgnet.tl.TL_account.updateStatus req = new org.telegram.tgnet.tl.TL_account.updateStatus();
+                req.offline = true;
+                getConnectionsManager().sendRequest(req, null);
+            }
+            updateStatus(UserConfig.getInstance(currentAccount).getCurrentUser(), false);
+            if (getParentActivity() != null) {
+                org.telegram.messenger.SilentToast.show(getParentActivity(),
+                        getString(next ? R.string.SilentGhostModeEnabledToast : R.string.SilentGhostModeDisabledToast));
+            }
         });
         // SilentGram H3: the 3-dot menu toggles what the strip above search
         // shows — "My Status" (stories, as now) or "My Accounts" (one

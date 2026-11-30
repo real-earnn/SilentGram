@@ -542,6 +542,50 @@ public class ChatActivity extends BaseFragment implements
     // private ChatActivitySideControlsButtonsLayout topButtonsLayout;
     private ChatActivitySideControlsButtonsLayout sideControlsButtonsLayout;
     private boolean pagedownButtonShowedByScroll;
+    // SilentGram: floating Jump to First Message button — shown only when scrolling
+    // away from the bottom toward older messages; hides when jumping down or idle.
+    private ImageView silentJumpFirstButton;
+    private boolean silentJumpFirstVisible;
+    private int silentJumpFirstAccumDy;
+    private final Runnable silentJumpFirstAutoHide = () -> setSilentJumpFirstVisible(false, true);
+
+    private void setSilentJumpFirstVisible(boolean visible, boolean animated) {
+        if (silentJumpFirstButton == null) {
+            return;
+        }
+        AndroidUtilities.cancelRunOnUIThread(silentJumpFirstAutoHide);
+        if (visible) {
+            AndroidUtilities.runOnUIThread(silentJumpFirstAutoHide, 3500);
+        }
+        if (silentJumpFirstVisible == visible) {
+            return;
+        }
+        silentJumpFirstVisible = visible;
+        silentJumpFirstButton.animate().cancel();
+        if (visible) {
+            silentJumpFirstButton.setVisibility(View.VISIBLE);
+            if (animated) {
+                silentJumpFirstButton.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start();
+            } else {
+                silentJumpFirstButton.setAlpha(1f);
+                silentJumpFirstButton.setScaleX(1f);
+                silentJumpFirstButton.setScaleY(1f);
+            }
+        } else {
+            if (animated) {
+                silentJumpFirstButton.animate().alpha(0f).scaleX(0.7f).scaleY(0.7f).setDuration(160).withEndAction(() -> {
+                    if (!silentJumpFirstVisible && silentJumpFirstButton != null) {
+                        silentJumpFirstButton.setVisibility(View.GONE);
+                    }
+                }).start();
+            } else {
+                silentJumpFirstButton.setAlpha(0f);
+                silentJumpFirstButton.setScaleX(0.7f);
+                silentJumpFirstButton.setScaleY(0.7f);
+                silentJumpFirstButton.setVisibility(View.GONE);
+            }
+        }
+    }
     private int reactionsMentionCount;
     private int pollVotesMentionCount;
     public Bulletin messageSeenPrivacyBulletin;
@@ -3383,6 +3427,8 @@ public class ChatActivity extends BaseFragment implements
     public void onFragmentDestroy() {
         TranscribeButton.stopLocal(dialog_id); // [DICTATION] on-device transcriptions of this chat's voice messages
         super.onFragmentDestroy();
+        AndroidUtilities.cancelRunOnUIThread(silentJumpFirstAutoHide);
+        getSendMessagesHelper().cancelBotCallbacksForDialog(getDialogId());
         // SilentAds v2.0.28: destroy every pooled/bound ad and drop the
         // pool listeners, so a destroyed chat leaks no NativeAd.
         if (chatAdapter != null) {
@@ -7107,6 +7153,8 @@ public class ChatActivity extends BaseFragment implements
                             ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN);
 
                         if (dy > 0) {
+                            silentJumpFirstAccumDy = 0;
+                            setSilentJumpFirstVisible(false, true);
                             if (!isPageDownButtonVisible) {
                                 totalDy += dy;
                                 if (totalDy > scrollValue) {
@@ -7116,7 +7164,7 @@ public class ChatActivity extends BaseFragment implements
                                     pagedownButtonShowedByScroll = true;
                                 }
                             }
-                        } else {
+                        } else if (dy < 0) {
                             if (pagedownButtonShowedByScroll && isPageDownButtonVisible) {
                                 totalDy += dy;
                                 if (totalDy < -scrollValue) {
@@ -7124,6 +7172,15 @@ public class ChatActivity extends BaseFragment implements
                                     updatePagedownButtonVisibility(true);
                                     totalDy = 0;
                                 }
+                            }
+                            if (!canShowPagedownButton && !isPageDownButtonVisible && (!endReached[0] || firstVisibleItem < totalItemCount - 6)) {
+                                silentJumpFirstAccumDy += -dy;
+                                if (silentJumpFirstAccumDy > scrollValue) {
+                                    silentJumpFirstAccumDy = 0;
+                                    setSilentJumpFirstVisible(true, true);
+                                }
+                            } else {
+                                setSilentJumpFirstVisible(false, true);
                             }
                         }
                     }
@@ -7357,6 +7414,32 @@ public class ChatActivity extends BaseFragment implements
         {
             final int indexToAdd = chatActivityFadeView != null ? contentView.indexOfChild(chatActivityFadeView) : -1;
             contentView.addView(sideControlsButtonsLayout, indexToAdd, LayoutHelper.createFrame(57, 300, Gravity.RIGHT | Gravity.BOTTOM));
+
+            // SilentGram: floating Jump to First Message button (upward arrow).
+            // Appears only while scrolling upward toward older messages and hides
+            // when Jump to Bottom shows or when idle.
+            silentJumpFirstButton = new ImageView(context);
+            silentJumpFirstButton.setImageResource(R.drawable.pagedown);
+            silentJumpFirstButton.setRotation(180f);
+            silentJumpFirstButton.setScaleType(ImageView.ScaleType.CENTER);
+            silentJumpFirstButton.setColorFilter(getThemedColor(Theme.key_windowBackgroundWhiteGrayIcon), PorterDuff.Mode.MULTIPLY);
+            android.graphics.drawable.GradientDrawable jumpBg = new android.graphics.drawable.GradientDrawable();
+            jumpBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            jumpBg.setColor(getThemedColor(Theme.key_chat_goDownButton));
+            jumpBg.setStroke(dp(0.75f), getThemedColor(Theme.key_divider));
+            silentJumpFirstButton.setBackground(jumpBg);
+            silentJumpFirstButton.setElevation(dp(3));
+            silentJumpFirstButton.setContentDescription(LocaleController.getString(R.string.SilentJumpToFirst));
+            silentJumpFirstButton.setVisibility(View.GONE);
+            silentJumpFirstButton.setAlpha(0f);
+            silentJumpFirstButton.setScaleX(0.7f);
+            silentJumpFirstButton.setScaleY(0.7f);
+            silentJumpFirstButton.setOnClickListener(v -> {
+                setSilentJumpFirstVisible(false, true);
+                scrollToMessageId(1, 0, false, 0, true, 0);
+            });
+            contentView.addView(silentJumpFirstButton, indexToAdd >= 0 ? indexToAdd + 1 : -1,
+                    LayoutHelper.createFrame(44, 44, Gravity.RIGHT | Gravity.BOTTOM, 0, 0, 10, 74));
         }
 
         // SilentGram G6 (H10): small floating button on the RIGHT edge,
@@ -47537,27 +47620,18 @@ public class ChatActivity extends BaseFragment implements
                 if (cachedObject != null || err2 == null && res2 instanceof TLRPC.TL_boolTrue) {
                     open.run(cachedObject, selling);
                 } else {
-                    TLRPC.TL_contacts_resolveUsername req = new TLRPC.TL_contacts_resolveUsername();
-                    req.username = username;
-                    int reqId = getConnectionsManager().sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
-                        progress.end();
-
+                    // SilentGram v2.0.42: resolve through UserNameResolver so a lost
+                    // response retries (7s, unlimited) instead of hanging the preview.
+                    Runnable cancelResolve = getMessagesController().getUserNameResolver().resolve(username, peerId -> {
                         TLObject obj = null;
-                        if (res instanceof TLRPC.TL_contacts_resolvedPeer) {
-                            TLRPC.TL_contacts_resolvedPeer r = (TLRPC.TL_contacts_resolvedPeer) res;
-                            getMessagesController().putUsers(r.users, false);
-                            getMessagesController().putChats(r.chats, false);
-
-                            long did = DialogObject.getPeerDialogId(r.peer);
-                            if (did >= 0) {
-                                obj = getMessagesController().getUser(did);
-                            } else if (did < 0) {
-                                obj = getMessagesController().getChat(-did);
-                            }
+                        if (peerId != null) {
+                            obj = peerId >= 0 ? getMessagesController().getUser(peerId) : getMessagesController().getChat(-peerId);
                         }
                         open.run(obj, selling);
-                    }));
-                    progress.onCancel(() -> getConnectionsManager().cancelRequest(reqId, true));
+                    });
+                    if (cancelResolve != null) {
+                        progress.onCancel(cancelResolve);
+                    }
                     progress.init();
                 }
             }));
@@ -47567,27 +47641,18 @@ public class ChatActivity extends BaseFragment implements
             if (cachedObject != null) {
                 open.run(cachedObject, false);
             } else {
-                TLRPC.TL_contacts_resolveUsername req = new TLRPC.TL_contacts_resolveUsername();
-                req.username = username;
-                int reqId = getConnectionsManager().sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
-                    progress.end();
-
+                // SilentGram v2.0.42: resolve through UserNameResolver so a lost
+                // response retries (7s, unlimited) instead of hanging the preview.
+                Runnable cancelResolve = getMessagesController().getUserNameResolver().resolve(username, peerId -> {
                     TLObject obj = null;
-                    if (res instanceof TLRPC.TL_contacts_resolvedPeer) {
-                        TLRPC.TL_contacts_resolvedPeer r = (TLRPC.TL_contacts_resolvedPeer) res;
-                        getMessagesController().putUsers(r.users, false);
-                        getMessagesController().putChats(r.chats, false);
-
-                        long did = DialogObject.getPeerDialogId(r.peer);
-                        if (did >= 0) {
-                            obj = getMessagesController().getUser(did);
-                        } else if (did < 0) {
-                            obj = getMessagesController().getChat(-did);
-                        }
+                    if (peerId != null) {
+                        obj = peerId >= 0 ? getMessagesController().getUser(peerId) : getMessagesController().getChat(-peerId);
                     }
                     open.run(obj, false);
-                }));
-                progress.onCancel(() -> getConnectionsManager().cancelRequest(reqId, true));
+                });
+                if (cancelResolve != null) {
+                    progress.onCancel(cancelResolve);
+                }
                 progress.init();
             }
         }

@@ -10819,7 +10819,7 @@ public class MessagesController extends BaseController implements NotificationCe
         checkReadTasks();
 
         if (getUserConfig().isClientActivated()) {
-            if (!ignoreSetOnline && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
+            if (!ignoreSetOnline && !org.telegram.utils.settings.SharedSettings.silentGhostMode.get() && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
                 if (ApplicationLoader.mainInterfacePausedStageQueueTime != 0 && Math.abs(ApplicationLoader.mainInterfacePausedStageQueueTime - System.currentTimeMillis()) > 1000) {
                     if (statusSettingState != 1 && (lastStatusUpdateTime == 0 || Math.abs(System.currentTimeMillis() - lastStatusUpdateTime) >= 55000 || offlineSent)) {
                         statusSettingState = 1;
@@ -11678,6 +11678,9 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public boolean sendTyping(long dialogId, long threadMsgId, int action, String emojicon, int classGuid) {
+        if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()) {
+            return false;
+        }
         if (action < 0 || action >= sendingTypings.length || dialogId == 0) {
             return false;
         }
@@ -14696,6 +14699,10 @@ public class MessagesController extends BaseController implements NotificationCe
         if (messageObject.scheduled) {
             return;
         }
+        if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()
+                && messageObject.getDialogId() != getUserConfig().getClientUserId()) {
+            return;
+        }
         ArrayList<Integer> arrayList = new ArrayList<>();
         if (messageObject.messageOwner.mentioned) {
             getMessagesStorage().markMentionMessageAsRead(-messageObject.messageOwner.peer_id.channel_id, messageObject.getId(), messageObject.getDialogId());
@@ -14856,6 +14863,10 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     private void completeReadTask(ReadTask task) {
+        if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()
+                && task != null && task.dialogId != getUserConfig().getClientUserId()) {
+            return;
+        }
         if (task.replyId != 0 && task.monoForumPeerId == 0) {
             TLRPC.TL_messages_readDiscussion req = new TLRPC.TL_messages_readDiscussion();
             req.msg_id = (int) task.replyId;
@@ -14972,6 +14983,10 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public void markDialogAsRead(long dialogId, int maxPositiveId, int maxNegativeId, int maxDate, boolean popup, long threadId, int countDiff, boolean readNow, int scheduledCount) {
+        if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()
+                && dialogId != getUserConfig().getClientUserId()) {
+            return;
+        }
         boolean createReadTask;
 
         if (threadId != 0) {
@@ -15831,21 +15846,84 @@ public class MessagesController extends BaseController implements NotificationCe
         }, ConnectionsManager.RequestFlagInvokeAfter);
     }
 
+    // SilentGram: 10s unlimited retry on un-acked startBot RPCs (same random_id
+    // so the server deduplicates; QuickAck cancels timeout once received).
+    private static final long BOT_START_TIMEOUT_MS = 10000;
+
+    private static class BotStartState {
+        TLRPC.TL_messages_startBot request;
+        int attempts;
+        int attemptId;
+        int reqId;
+        Runnable timeoutRunnable;
+    }
+
+    private final HashMap<String, BotStartState> botStartStates = new HashMap<>();
+
     public void sendBotStart(final TLRPC.User user, String botHash) {
         if (user == null) {
             return;
         }
-        TLRPC.TL_messages_startBot req = new TLRPC.TL_messages_startBot();
-        req.bot = getInputUser(user);
-        req.peer = getInputPeer(user.id);
-        req.start_param = botHash;
-        req.random_id = Utilities.random.nextLong();
-        getConnectionsManager().sendRequest(req, (response, error) -> {
+        String key = user.id + "_" + botHash;
+        if (botStartStates.containsKey(key)) {
+            return;
+        }
+        BotStartState state = new BotStartState();
+        state.request = new TLRPC.TL_messages_startBot();
+        state.request.bot = getInputUser(user);
+        state.request.peer = getInputPeer(user.id);
+        state.request.start_param = botHash;
+        state.request.random_id = Utilities.random.nextLong();
+        botStartStates.put(key, state);
+        sendBotStartRequest(key, state);
+    }
+
+    private void sendBotStartRequest(final String key, final BotStartState state) {
+        state.attempts++;
+        state.attemptId++;
+        final int attemptId = state.attemptId;
+        final BotStartState finalState = state;
+        state.reqId = getConnectionsManager().sendRequest(state.request, (response, error) -> {
+            BotStartState current = botStartStates.get(key);
+            if (current != finalState || finalState.attemptId != attemptId) {
+                return;
+            }
+            cancelBotStartTimeout(finalState);
+            botStartStates.remove(key);
             if (error != null) {
                 return;
             }
             processUpdates((TLRPC.Updates) response, false);
-        });
+        }, () -> AndroidUtilities.runOnUIThread(() -> {
+            BotStartState current = botStartStates.get(key);
+            if (current != finalState || finalState.attemptId != attemptId) {
+                return;
+            }
+            cancelBotStartTimeout(finalState);
+        }), ConnectionsManager.RequestFlagFailOnServerErrors | ConnectionsManager.RequestFlagNeedQuickAck);
+        scheduleBotStartTimeout(key, state);
+    }
+
+    private void scheduleBotStartTimeout(final String key, final BotStartState state) {
+        cancelBotStartTimeout(state);
+        state.timeoutRunnable = () -> onBotStartTimeout(key, state);
+        AndroidUtilities.runOnUIThread(state.timeoutRunnable, BOT_START_TIMEOUT_MS);
+    }
+
+    private void cancelBotStartTimeout(BotStartState state) {
+        if (state.timeoutRunnable != null) {
+            AndroidUtilities.cancelRunOnUIThread(state.timeoutRunnable);
+            state.timeoutRunnable = null;
+        }
+    }
+
+    private void onBotStartTimeout(final String key, final BotStartState state) {
+        if (botStartStates.get(key) != state) {
+            return;
+        }
+        FileLog.d("bot start timeout, retrying key=" + key + " attempt=" + (state.attempts + 1));
+        getConnectionsManager().cancelRequest(state.reqId, true);
+        sendBotStartRequest(key, state);
     }
 
     public boolean isJoiningChannel(long chatId) {
@@ -24206,6 +24284,11 @@ public class MessagesController extends BaseController implements NotificationCe
 
     /** The speech_to_text app config: on-device speech recognition offered to this user. */
     public boolean speechToTextAllowed() {
+        // SilentGram: unlock on-device offline speech-to-text, dictation, and live
+        // captions for all accounts when Hybrid Offline Voice-to-Text is enabled.
+        if (org.telegram.utils.settings.SharedSettings.silentHybridVoiceToText.get()) {
+            return true;
+        }
         final String v = config.speechToText.get();
         if (v == null) return false;
         switch (v) {

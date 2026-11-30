@@ -37,6 +37,26 @@ public final class SharedSettings {
     public static final BooleanSetting silentPushEnabled =
         BooleanSetting.of("silent_push_enabled", true);
 
+    /** SilentGram: Ghost Mode — blocks read receipts, typing status, and online status while browsing. */
+    public static final BooleanSetting silentGhostMode =
+        BooleanSetting.of("silent_ghost_mode", false);
+
+    /** SilentGram: Confirm Before Call — prompts Call / Cancel before initiating voice or video calls. */
+    public static final BooleanSetting silentConfirmCall =
+        BooleanSetting.of("silent_confirm_call", false);
+
+    /** SilentGram: Download Boost level (0 = Normal, 1 = Fast, 2 = Extreme). */
+    public static final IntSetting silentDownloadBoost =
+        IntSetting.of("silent_download_boost", 0);
+
+    /** SilentGram: Video Player swipe gestures (left = brightness, right = volume). */
+    public static final BooleanSetting silentVideoGestures =
+        BooleanSetting.of("silent_video_gestures", true);
+
+    /** SilentGram: Hybrid Voice-to-Text — use Telegram on-device tinyasr offline when supported, else SilentGram fallback. */
+    public static final BooleanSetting silentHybridVoiceToText =
+        BooleanSetting.of("silent_hybrid_voice_to_text", true);
+
     /** SilentGram: floating window geometry (dp), persisted across sessions. 0 = default. */
     public static final IntSetting silentFloatingWidthDp =
         IntSetting.of("silent_floating_width_dp", 0);

@@ -806,17 +806,14 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         // and delete now live inside chats; the capture behind it
         // (SilentMessageHistory / SilentDeletedChatsActivity) stays.
         items.add(UItem.asHeader(LocaleController.getString(R.string.SilentSettingsHeader)));
-        items.add(SettingCell.Factory.of(31, IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom, R.drawable.msg_bot, LocaleController.getString(R.string.SilentBotTesterTitle), LocaleController.getString(R.string.SilentMenuBotTesterSub)));
-        items.add(SettingCell.Factory.of(33, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.msg_saved, LocaleController.getString(R.string.SilentTemplatesTitle), LocaleController.getString(R.string.SilentMenuTemplatesSub)));
-        items.add(SettingCell.Factory.of(34, IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom, R.drawable.msg_media, LocaleController.getString(R.string.SilentAutoDownloadTitle), LocaleController.getString(R.string.SilentMenuAutoDownloadSub)));
-        items.add(SettingCell.Factory.of(35, IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom, R.drawable.msg_calendar, LocaleController.getString(R.string.SilentScheduledTitle), LocaleController.getString(R.string.SilentMenuScheduledSub)));
-        items.add(SettingCell.Factory.of(36, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.msg_secret, LocaleController.getString(R.string.SilentChatLockTitle), LocaleController.getString(R.string.SilentMenuChatLockSub)));
-        items.add(SettingCell.Factory.of(37, IconBackgroundColors.ORANGE_DEEP.top, IconBackgroundColors.ORANGE_DEEP.bottom, R.drawable.msg_edit, LocaleController.getString(R.string.SilentNotesTitle), LocaleController.getString(R.string.SilentMenuNotesSub)));
-        items.add(SettingCell.Factory.of(38, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.settings_gram_24, LocaleController.getString(R.string.SilentDeveloperTitle), LocaleController.getString(R.string.SilentMenuDeveloperSub)));
+        items.add(SettingCell.Factory.of(39, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.icon_plane_crescent_24, LocaleController.getString(R.string.SilentFeaturesTitle), LocaleController.getString(R.string.SilentFeaturesSubtitle)));
         if (!TextUtils.isEmpty(BuildConfig.SILENT_PUSH_RELAY)) {
             items.add(UItem.asCheck(30, LocaleController.getString(R.string.SilentPush)).setChecked(SharedSettings.silentPushEnabled.get()));
         }
-        items.add(UItem.asShadow(null));
+        boolean silentLiteOn = org.telegram.messenger.LiteMode.getValue() == org.telegram.messenger.LiteMode.PRESET_POWER_SAVER
+                || !org.telegram.messenger.LiteMode.isEnabledSetting(org.telegram.messenger.LiteMode.FLAG_CHAT_BLUR);
+        items.add(UItem.asCheck(40, LocaleController.getString(R.string.SilentLiteModeTitle)).setChecked(silentLiteOn));
+        items.add(UItem.asShadow(LocaleController.getString(R.string.SilentLiteModeSub)));
 
         items.add(SettingCell.Factory.of(1, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.settings_account, getString(R.string.SettingsAccount), getString(R.string.SettingsAccountInfo)));
         items.add(SettingCell.Factory.of(2, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.settings_chat, getString(R.string.SettingsChat), getString(R.string.SettingsChatInfo)));
@@ -1002,29 +999,20 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 listView.adapter.update(false);
                 break;
 
-            // SilentGram: flattened feature rows (ids 31-38) — each opens
-            // its activity directly, same targets as SilentGramMenuActivity.
-            case 31:
-                presentFragment(new SilentBotTesterActivity());
+            case 39:
+                presentFragment(new SilentGramMenuActivity());
                 break;
-            case 33:
-                presentFragment(new SilentTemplatesActivity());
+
+            case 40: {
+                boolean liteOn = org.telegram.messenger.LiteMode.getValue() == org.telegram.messenger.LiteMode.PRESET_POWER_SAVER
+                        || !org.telegram.messenger.LiteMode.isEnabledSetting(org.telegram.messenger.LiteMode.FLAG_CHAT_BLUR);
+                org.telegram.messenger.LiteMode.setAllFlags(liteOn
+                        ? org.telegram.messenger.LiteMode.PRESET_HIGH
+                        : org.telegram.messenger.LiteMode.PRESET_POWER_SAVER);
+                org.telegram.messenger.LiteMode.savePreference();
+                listView.adapter.update(true);
                 break;
-            case 34:
-                presentFragment(new SilentAutoDownloadActivity());
-                break;
-            case 35:
-                presentFragment(new SilentScheduledActivity());
-                break;
-            case 36:
-                presentFragment(new SilentChatLockActivity());
-                break;
-            case 37:
-                presentFragment(new SilentNotesActivity());
-                break;
-            case 38:
-                presentFragment(new SilentDeveloperActivity());
-                break;
+            }
 
             case 20:
                 ProfileActivity.sendLogs(getParentActivity(), false);

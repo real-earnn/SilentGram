@@ -2073,6 +2073,48 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
     private boolean dontResetZoomOnFirstLayout;
 
     private boolean draggingDown;
+    // SilentGram: Video Player swipe gestures (left = brightness, right = volume).
+    private int silentVideoGestureMode = 0; // 0 = none, 1 = brightness, 2 = volume
+    private float silentGestureStartVal;
+    private android.widget.TextView silentGestureHud;
+    private final Runnable silentGestureHudHideRunnable = () -> {
+        if (silentGestureHud != null) {
+            silentGestureHud.animate().alpha(0f).setDuration(220).withEndAction(() -> {
+                if (silentGestureHud != null) {
+                    silentGestureHud.setVisibility(View.GONE);
+                }
+            }).start();
+        }
+    };
+
+    private void showSilentGestureHud(String text) {
+        if (containerView == null || parentActivity == null) {
+            return;
+        }
+        if (silentGestureHud == null) {
+            silentGestureHud = new android.widget.TextView(parentActivity);
+            silentGestureHud.setTextColor(0xFFFFFFFF);
+            silentGestureHud.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+            silentGestureHud.setTypeface(AndroidUtilities.bold());
+            silentGestureHud.setGravity(Gravity.CENTER);
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(0xCC111827);
+            bg.setCornerRadius(AndroidUtilities.dp(20));
+            bg.setStroke(AndroidUtilities.dp(1), 0x33FFFFFF);
+            silentGestureHud.setBackground(bg);
+            silentGestureHud.setPadding(AndroidUtilities.dp(18), AndroidUtilities.dp(10), AndroidUtilities.dp(18), AndroidUtilities.dp(10));
+            silentGestureHud.setVisibility(View.GONE);
+            silentGestureHud.setAlpha(0f);
+            containerView.addView(silentGestureHud, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
+        }
+        AndroidUtilities.cancelRunOnUIThread(silentGestureHudHideRunnable);
+        silentGestureHud.animate().cancel();
+        silentGestureHud.setText(text);
+        if (silentGestureHud.getVisibility() != View.VISIBLE) {
+            silentGestureHud.setVisibility(View.VISIBLE);
+        }
+        silentGestureHud.setAlpha(1f);
+    }
     private float dragY;
     private float translationX;
     private float translationY;
@@ -19065,6 +19107,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                         moveStartX = ev.getX();
                         dragY = moveStartY = ev.getY();
                         draggingDown = false;
+                        silentVideoGestureMode = 0;
                         canDragDown = true;
                         if (velocityTracker != null) {
                             velocityTracker.clear();
@@ -19141,6 +19184,63 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                         return true;
                     }
                 }
+                // SilentGram: Video Player swipe gestures — left 35% adjusts brightness,
+                // right 35% adjusts volume, center 30% keeps swipe-to-dismiss intact.
+                if (org.telegram.utils.settings.SharedSettings.silentVideoGestures.get()
+                        && videoPlayer != null && !isInline && currentEditMode == EDIT_MODE_NONE
+                        && sendPhotoType != SELECT_TYPE_AVATAR && sendPhotoType != SELECT_TYPE_STICKER && scale == 1 && !draggingDown && !moving
+                        && containerView != null && containerView.getWidth() > 0 && containerView.getHeight() > 0
+                        && parentActivity != null) {
+                    if (silentVideoGestureMode == 0 && dy >= dp(18) && dy > dx * 1.3f) {
+                        float xFrac = moveStartX / (float) containerView.getWidth();
+                        if (xFrac < 0.35f && parentActivity.getWindow() != null) {
+                            silentVideoGestureMode = 1;
+                            float cur = parentActivity.getWindow().getAttributes().screenBrightness;
+                            if (cur < 0f) {
+                                try {
+                                    int sys = android.provider.Settings.System.getInt(parentActivity.getContentResolver(), android.provider.Settings.System.SCREEN_BRIGHTNESS, 128);
+                                    cur = sys / 255f;
+                                } catch (Throwable ignore) {
+                                    cur = 0.5f;
+                                }
+                            }
+                            silentGestureStartVal = cur;
+                            dragY = ev.getY();
+                        } else if (xFrac > 0.65f) {
+                            android.media.AudioManager am = (android.media.AudioManager) parentActivity.getSystemService(Context.AUDIO_SERVICE);
+                            if (am != null) {
+                                int maxVol = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+                                if (maxVol > 0) {
+                                    silentVideoGestureMode = 2;
+                                    silentGestureStartVal = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) maxVol;
+                                    dragY = ev.getY();
+                                }
+                            }
+                        }
+                    }
+                    if (silentVideoGestureMode == 1 && parentActivity.getWindow() != null) {
+                        float delta = (dragY - ev.getY()) / (containerView.getHeight() * 0.6f);
+                        float next = Math.max(0.02f, Math.min(1f, silentGestureStartVal + delta));
+                        WindowManager.LayoutParams lp = parentActivity.getWindow().getAttributes();
+                        lp.screenBrightness = next;
+                        parentActivity.getWindow().setAttributes(lp);
+                        showSilentGestureHud("\u2600  " + Math.round(next * 100) + "%");
+                        return true;
+                    } else if (silentVideoGestureMode == 2) {
+                        android.media.AudioManager am = (android.media.AudioManager) parentActivity.getSystemService(Context.AUDIO_SERVICE);
+                        if (am != null) {
+                            int maxVol = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+                            if (maxVol > 0) {
+                                float delta = (dragY - ev.getY()) / (containerView.getHeight() * 0.6f);
+                                float next = Math.max(0f, Math.min(1f, silentGestureStartVal + delta));
+                                int targetVol = Math.round(next * maxVol);
+                                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetVol, 0);
+                                showSilentGestureHud("\uD83D\uDD0A  " + Math.round(next * 100) + "%");
+                            }
+                        }
+                        return true;
+                    }
+                }
                 if (placeProvider.canScrollAway() && currentEditMode == EDIT_MODE_NONE && sendPhotoType != SELECT_TYPE_AVATAR && sendPhotoType != SELECT_TYPE_STICKER && canDragDown && !draggingDown && scale == 1 && dy >= dp(30) && dy / 2 > dx) {
                     draggingDown = true;
                     hidePressedDrawables();
@@ -19205,6 +19305,12 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         } else if (ev.getActionMasked() == MotionEvent.ACTION_CANCEL || ev.getActionMasked() == MotionEvent.ACTION_UP || ev.getActionMasked() == MotionEvent.ACTION_POINTER_UP) {
             hidePressedDrawables();
             AndroidUtilities.cancelRunOnUIThread(longPressRunnable);
+            if (silentVideoGestureMode != 0) {
+                silentVideoGestureMode = 0;
+                AndroidUtilities.cancelRunOnUIThread(silentGestureHudHideRunnable);
+                AndroidUtilities.runOnUIThread(silentGestureHudHideRunnable, 800);
+                return true;
+            }
             if (paintViewTouched == 1) {
                 if (photoPaintView != null) {
                     View v = photoPaintView.getView();
