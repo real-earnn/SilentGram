@@ -132,8 +132,9 @@ public class FileLoadOperation {
         public int chunkConnectionType;
         public boolean chunkIsLast;
         public int chunkAttempts;
-        public int chunkAttemptId;
-        public boolean chunkAcked;
+        public volatile int chunkAttemptId;
+        public volatile boolean chunkAcked;
+        public volatile boolean chunkCompleted;
         public Runnable chunkTimeoutRunnable;
     }
 
@@ -314,16 +315,16 @@ public class FileLoadOperation {
     private void updateParams() {
         int boost = org.telegram.utils.settings.SharedSettings.silentDownloadBoost.get();
         if (boost >= 2 && !forceSmallChunk) {
-            // SilentGram Download Boost: Extreme
+            // SilentGram Download Boost: Extreme (512KB chunks, 16 concurrent = 8MB window)
             downloadChunkSizeBig = 1024 * 512;
-            maxDownloadRequests = 12;
-            maxDownloadRequestsBig = 12;
+            maxDownloadRequests = 16;
+            maxDownloadRequestsBig = 16;
             maxDownloadRequestsAnimation = 8;
-        } else if ((boost == 1 || preloadPrefixSize > 0 || MessagesController.getInstance(currentAccount).getfileExperimentalParams) && !forceSmallChunk) {
+        } else if ((boost == 1 || preloadPrefixSize > 0 || MessagesController.getInstance(currentAccount).config.getfileExperimentalParams.get()) && !forceSmallChunk) {
             // SilentGram Download Boost: Fast (or upstream experimental)
             downloadChunkSizeBig = boost == 1 ? 1024 * 256 : 1024 * 512;
-            maxDownloadRequests = 8;
-            maxDownloadRequestsBig = 8;
+            maxDownloadRequests = 12;
+            maxDownloadRequestsBig = 12;
             maxDownloadRequestsAnimation = 6;
         } else {
             downloadChunkSizeBig = 1024 * 128;
@@ -856,6 +857,7 @@ public class FileLoadOperation {
         paused = true;
         speedStartTime = 0;
         Utilities.stageQueue.postRunnable(() -> {
+            silentCancelStallWatchdog();
             if (isStory) {
                 if (BuildVars.LOGS_ENABLED) {
                     FileLog.d("debug_loading: " + cacheFileFinal.getName() + " pause operation, clear requests");
@@ -876,13 +878,27 @@ public class FileLoadOperation {
     // Snapshot the policy for this operation, including its connection pool.
     // Streams use it too, like TDLib, which shares one downloader between streaming and downloads.
     private void updateDownloadByteBudget() {
-        useDownloadByteBudget = !MessagesController.getInstance(currentAccount).downloadImprovementKillswitch &&
+        useDownloadByteBudget = !MessagesController.getInstance(currentAccount).config.downloadImprovementKillswitch.get() &&
                 totalBytesCount > 0 && key == null && !encryptFile && !isPreloadVideoOperation && preloadPrefixSize == 0;
         if (useDownloadByteBudget) {
+            int boost = org.telegram.utils.settings.SharedSettings.silentDownloadBoost.get();
             boolean premium = UserConfig.getInstance(currentAccount).isPremium();
-            downloadConnectionsCount = premium ? ConnectionsManager.DownloadConnectionsCount : 2;
-            int byteBudget = (premium ? 16 : 2) * 1024 * 1024;
-            currentMaxDownloadRequests = byteBudget / currentDownloadChunkSize;
+            if (boost >= 2) {
+                // SilentGram Extreme: 4 download sockets, capped at 8MB window (16 x 512KB)
+                // so MTProto/SOCKS5 proxies aren't choked by 32 simultaneous 512KB chunks.
+                downloadConnectionsCount = ConnectionsManager.DownloadConnectionsCount;
+                int byteBudget = 8 * 1024 * 1024;
+                currentMaxDownloadRequests = Math.max(4, Math.min(16, byteBudget / currentDownloadChunkSize));
+            } else if (boost == 1) {
+                // SilentGram Fast: 4 download sockets, 3MB window (12 x 256KB)
+                downloadConnectionsCount = ConnectionsManager.DownloadConnectionsCount;
+                int byteBudget = 3 * 1024 * 1024;
+                currentMaxDownloadRequests = Math.max(4, Math.min(12, byteBudget / currentDownloadChunkSize));
+            } else {
+                downloadConnectionsCount = premium ? ConnectionsManager.DownloadConnectionsCount : 2;
+                int byteBudget = (premium ? 8 : 2) * 1024 * 1024;
+                currentMaxDownloadRequests = Math.max(2, byteBudget / currentDownloadChunkSize);
+            }
         }
     }
 
@@ -1615,6 +1631,13 @@ public class FileLoadOperation {
         if (state != stateDownloading && state != stateCancelling) {
             return;
         }
+        if (!preload && !isPreloadVideoOperation && totalBytesCount >= 5L * 1024 * 1024 && finishCode != FINISH_CODE_FILE_ALREADY_EXIST) {
+            long elapsedSec = startTime == 0 ? 0 : Math.max(1, (System.currentTimeMillis() - startTime) / 1000);
+            SilentDownloadDebugLog.log("DL_DONE file=" + silentFileLabel()
+                    + " size=" + (totalBytesCount / (1024 * 1024)) + "MB"
+                    + " time=" + elapsedSec + "s"
+                    + " recoveries=" + silentStallRecoveries);
+        }
         state = stateFinished;
         notifyStreamListeners();
         cleanup();
@@ -2190,6 +2213,12 @@ public class FileLoadOperation {
     }
 
     protected void onFail(boolean thread, final int reason) {
+        if (totalBytesCount >= 1024 * 1024) {
+            SilentDownloadDebugLog.log("DL_FAIL file=" + silentFileLabel()
+                    + " reason=" + reason
+                    + " dl=" + (downloadedBytes / (1024 * 1024)) + "/" + (totalBytesCount / (1024 * 1024)) + "MB"
+                    + " recoveries=" + silentStallRecoveries);
+        }
         cleanup();
         state = reason == 1 ? stateCanceled : stateFailed;
         if (delegate != null) {
@@ -2218,6 +2247,7 @@ public class FileLoadOperation {
     }
 
     private void clearOperation(RequestInfo currentInfo, boolean preloadChanged, boolean acceptChunksAfterCancel) {
+        silentCancelStallWatchdog();
         long minOffset = Long.MAX_VALUE;
         int[] waitingDownloadSize = new int[ConnectionsManager.DownloadConnectionsCount];
         for (int a = 0; a < requestInfos.size(); a++) {
@@ -2314,27 +2344,139 @@ public class FileLoadOperation {
         FileRefController.getInstance(currentAccount).requestReference(parentObject, location, this, requestInfo);
     }
 
-    // SilentGram: 10s stall-only chunk watchdog. Once the server acks a chunk or
-    // data is arriving, the timeout is cancelled and the active download is NEVER
-    // interrupted. Only a genuinely stalled (un-acked) chunk is cancelled and
-    // re-requested at the exact same offset so all previously downloaded bytes
-    // remain in the temp file and download resumes right where it stopped.
-    private static final long CHUNK_TIMEOUT_MS = 10000;
+    // SilentGram: Two-phase chunk watchdog + 15s operation-level stall recovery.
+    // Phase 1 (10s): Wait for server QuickAck.
+    // Phase 2 (20s): After QuickAck, KEEP watching for the actual chunk payload!
+    // (Previously QuickAck permanently cancelled the timeout, so a stalled proxy TCP
+    // socket after 20-30MB hung a single chunk forever and froze the entire 1GB download.)
+    // On timeout, we rotate to a different download socket (and discard the stalled socket
+    // if it hung post-ack or repeatedly), and we NEVER throw away a valid chunk payload
+    // arriving late from an earlier attempt.
+    private static final long CHUNK_ACK_TIMEOUT_MS = 10_000L;
+    private static final long CHUNK_PAYLOAD_TIMEOUT_MS = 20_000L;
+    private static final long STALL_WATCHDOG_MS = 15_000L;
+
+    private volatile long silentLastChunkProgressMs;
+    private Runnable silentStallWatchdogRunnable;
+    private int silentStallRecoveries;
+    private boolean silentLoggedStart;
+
+    private String silentFileLabel() {
+        String name = cacheFileFinal != null ? cacheFileFinal.getName() : fileName;
+        return name != null ? name : "file";
+    }
+
+    private void silentScheduleStallWatchdog() {
+        if (silentStallWatchdogRunnable != null) {
+            return;
+        }
+        if (silentLastChunkProgressMs == 0) {
+            silentLastChunkProgressMs = SystemClock.elapsedRealtime();
+        }
+        silentStallWatchdogRunnable = () -> {
+            silentStallWatchdogRunnable = null;
+            if (state != stateDownloading || paused) {
+                return;
+            }
+            long now = SystemClock.elapsedRealtime();
+            long idleMs = now - silentLastChunkProgressMs;
+            if (idleMs >= STALL_WATCHDOG_MS) {
+                silentLastChunkProgressMs = now;
+                if (requestInfos != null && !requestInfos.isEmpty()) {
+                    // Pick up to 2 lowest-offset active chunks (head-of-line blockers holding
+                    // delayedRequestInfos) and rotate them onto fresh download sockets.
+                    ArrayList<RequestInfo> sorted = new ArrayList<>(requestInfos);
+                    Collections.sort(sorted, (a, b) -> Long.compare(a.offset, b.offset));
+                    int recoverCount = Math.min(2, sorted.size());
+                    silentStallRecoveries++;
+                    if (totalBytesCount >= 1024 * 1024) {
+                        SilentDownloadDebugLog.log("DL_STALL file=" + silentFileLabel()
+                                + " idle=" + (idleMs / 1000) + "s"
+                                + " dl=" + (downloadedBytes / (1024 * 1024)) + "/" + (totalBytesCount / (1024 * 1024)) + "MB"
+                                + " active=" + requestInfos.size()
+                                + " delayed=" + (delayedRequestInfos != null ? delayedRequestInfos.size() : 0)
+                                + " recovering=" + recoverCount
+                                + " rec#" + silentStallRecoveries);
+                    }
+                    for (int i = 0; i < recoverCount; i++) {
+                        RequestInfo stuck = sorted.get(i);
+                        if (stuck.chunkCompleted || !requestInfos.contains(stuck)) {
+                            continue;
+                        }
+                        int oldConnType = stuck.chunkConnectionType;
+                        int connMask = Math.max(1, downloadConnectionsCount) - 1;
+                        int nextIdx = (((oldConnType >>> 16) & connMask) + 1) & connMask;
+                        stuck.chunkConnectionType = ConnectionsManager.ConnectionTypeDownload | (nextIdx << 16);
+                        stuck.connectionType = stuck.chunkConnectionType;
+                        ConnectionsManager.getInstance(currentAccount).cancelRequest(stuck.requestToken, true);
+                        if (stuck.chunkAcked || silentStallRecoveries >= 2) {
+                            ConnectionsManager.getInstance(currentAccount).discardConnection(stuck.chunkDatacenterId, oldConnType);
+                        }
+                        sendChunkRequest(stuck);
+                    }
+                } else if (totalBytesCount > 0 && downloadedBytes < totalBytesCount) {
+                    silentStallRecoveries++;
+                    if (totalBytesCount >= 1024 * 1024) {
+                        SilentDownloadDebugLog.log("DL_KICK file=" + silentFileLabel()
+                                + " dl=" + (downloadedBytes / (1024 * 1024)) + "/" + (totalBytesCount / (1024 * 1024)) + "MB"
+                                + " delayed=" + (delayedRequestInfos != null ? delayedRequestInfos.size() : 0));
+                    }
+                    startDownloadRequest(-1);
+                }
+            }
+            if (state == stateDownloading && !paused) {
+                silentScheduleStallWatchdog();
+            }
+        };
+        Utilities.stageQueue.postRunnable(silentStallWatchdogRunnable, STALL_WATCHDOG_MS);
+    }
+
+    private void silentCancelStallWatchdog() {
+        if (silentStallWatchdogRunnable != null) {
+            Utilities.stageQueue.cancelRunnable(silentStallWatchdogRunnable);
+            silentStallWatchdogRunnable = null;
+        }
+    }
 
     private void sendChunkRequest(final RequestInfo requestInfo) {
+        if (!silentLoggedStart && totalBytesCount >= 5L * 1024 * 1024) {
+            silentLoggedStart = true;
+            SilentDownloadDebugLog.log("DL_START file=" + silentFileLabel()
+                    + " size=" + (totalBytesCount / (1024 * 1024)) + "MB"
+                    + " chunk=" + (currentDownloadChunkSize / 1024) + "KB"
+                    + " maxReq=" + currentMaxDownloadRequests
+                    + " conns=" + downloadConnectionsCount
+                    + " boost=" + org.telegram.utils.settings.SharedSettings.silentDownloadBoost.get()
+                    + " dc=" + requestInfo.chunkDatacenterId
+                    + " budget=" + useDownloadByteBudget);
+        }
         requestInfo.chunkAttempts++;
         requestInfo.chunkAttemptId++;
+        requestInfo.chunkAcked = false;
+        requestInfo.chunkCompleted = false;
         final int attemptId = requestInfo.chunkAttemptId;
         QuickAckDelegate ackDelegate = () -> Utilities.stageQueue.postRunnable(() -> {
-            if (requestInfo.chunkAttemptId == attemptId) {
+            if (requestInfo.chunkAttemptId == attemptId && !requestInfo.chunkCompleted) {
                 requestInfo.chunkAcked = true;
-                cancelChunkTimeout(requestInfo);
+                // Keep a payload timeout after QuickAck so a stalled proxy socket
+                // cannot leave this chunk hanging forever.
+                scheduleChunkTimeout(requestInfo, attemptId, CHUNK_PAYLOAD_TIMEOUT_MS);
             }
         });
         RequestDelegate attemptDelegate = (response, error) -> {
-            if (requestInfo.chunkAttemptId != attemptId) {
+            if (requestInfo.chunkCompleted) {
                 return;
             }
+            // Ignore stale cancellation/error callbacks from an older retry attempt,
+            // but NEVER throw away a valid chunk payload arriving slightly late.
+            if (response == null && requestInfo.chunkAttemptId != attemptId) {
+                return;
+            }
+            requestInfo.chunkCompleted = true;
+            if (response != null) {
+                silentLastChunkProgressMs = SystemClock.elapsedRealtime();
+            }
+            cancelChunkTimeout(requestInfo);
             requestInfo.chunkDelegate.run(response, error);
         };
         final int oldToken = requestInfo.requestToken;
@@ -2344,13 +2486,14 @@ public class FileLoadOperation {
             AndroidUtilities.runOnUIThread(() -> uiRequestTokens.remove((Integer) oldTokenFinal));
         }
         AndroidUtilities.runOnUIThread(() -> uiRequestTokens.add(requestInfo.requestToken));
-        scheduleChunkTimeout(requestInfo, attemptId);
+        scheduleChunkTimeout(requestInfo, attemptId, CHUNK_ACK_TIMEOUT_MS);
+        silentScheduleStallWatchdog();
     }
 
-    private void scheduleChunkTimeout(final RequestInfo requestInfo, final int attemptId) {
+    private void scheduleChunkTimeout(final RequestInfo requestInfo, final int attemptId, long delayMs) {
         cancelChunkTimeout(requestInfo);
         requestInfo.chunkTimeoutRunnable = () -> onChunkTimeout(requestInfo, attemptId);
-        Utilities.stageQueue.postRunnable(requestInfo.chunkTimeoutRunnable, CHUNK_TIMEOUT_MS);
+        Utilities.stageQueue.postRunnable(requestInfo.chunkTimeoutRunnable, delayMs);
     }
 
     private void cancelChunkTimeout(RequestInfo requestInfo) {
@@ -2361,6 +2504,7 @@ public class FileLoadOperation {
     }
 
     private void cancelAllChunkTimeouts() {
+        silentCancelStallWatchdog();
         if (requestInfos != null) {
             for (int a = 0; a < requestInfos.size(); a++) {
                 cancelChunkTimeout(requestInfos.get(a));
@@ -2375,14 +2519,33 @@ public class FileLoadOperation {
 
     private void onChunkTimeout(final RequestInfo requestInfo, final int attemptId) {
         try {
-            if (requestInfo.chunkAttemptId != attemptId || requestInfo.chunkAcked) {
+            if (requestInfo.chunkAttemptId != attemptId || requestInfo.chunkCompleted) {
                 return;
             }
             if (state != stateDownloading || paused || requestInfos == null || !requestInfos.contains(requestInfo)) {
                 return;
             }
-            FileLog.d("chunk stall timeout, resuming offset=" + requestInfo.offset + " attempt=" + (requestInfo.chunkAttempts + 1));
+            final boolean wasAcked = requestInfo.chunkAcked;
+            final int oldConnType = requestInfo.chunkConnectionType;
+            int connMask = Math.max(1, downloadConnectionsCount) - 1;
+            int oldIdx = (oldConnType >>> 16) & connMask;
+            int nextIdx = (oldIdx + 1) & connMask;
+            requestInfo.chunkConnectionType = ConnectionsManager.ConnectionTypeDownload | (nextIdx << 16);
+            requestInfo.connectionType = requestInfo.chunkConnectionType;
+            FileLog.d("chunk stall timeout (acked=" + wasAcked + "), rotating conn " + oldIdx + "->" + nextIdx + " offset=" + requestInfo.offset + " attempt=" + (requestInfo.chunkAttempts + 1));
+            if (totalBytesCount >= 1024 * 1024) {
+                SilentDownloadDebugLog.log("DL_TIMEOUT file=" + silentFileLabel()
+                        + " offset=" + (requestInfo.offset / 1024) + "KB"
+                        + " acked=" + wasAcked
+                        + " conn=" + oldIdx + "->" + nextIdx
+                        + " attempt=" + (requestInfo.chunkAttempts + 1)
+                        + " dl=" + (downloadedBytes / (1024 * 1024)) + "/" + (totalBytesCount / (1024 * 1024)) + "MB");
+            }
             ConnectionsManager.getInstance(currentAccount).cancelRequest(requestInfo.requestToken, true);
+            if (wasAcked || requestInfo.chunkAttempts >= 2) {
+                // Socket stalled mid-payload or failed twice on this socket: tear down and reconnect it.
+                ConnectionsManager.getInstance(currentAccount).discardConnection(requestInfo.chunkDatacenterId, oldConnType);
+            }
             sendChunkRequest(requestInfo);
         } catch (Throwable e) {
             FileLog.e(e);

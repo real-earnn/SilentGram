@@ -90,10 +90,6 @@
             <action android:name="android.intent.action.VIEW"/>
             <data android:scheme="ton"/>
         </intent>
-        <!-- [DICTATION] SpeechRecognizer needs to see the system recognition service on API 30+ -->
-        <intent>
-            <action android:name="android.speech.RecognitionService"/>
-        </intent>
     </queries>
 
     <application
@@ -119,6 +115,12 @@
         <meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="ca-app-pub-3940256099942544~3347511713" />
         <!-- SilentGram v2.0.29: disable the AdMob Native Validator popup (developers.google.com/admob/android/native/validator — "Native Validator appears only on test ads and is enabled by default"; the SDK's own overlay popup next to the ad). "No implementation issues found" on 2.0.28 meant our implementation PASSED validation — this only hides the popup. Test ads only; never shown on live ads. -->
         <meta-data android:name="com.google.android.gms.ads.flag.NATIVE_AD_DEBUGGER_ENABLED" android:value="false" />
+
+        <!-- media3-session (1.11+) adds it so that Bluetooth on API 36/37 lists a
+             MediaLibraryService app as a media player. Telegram has no MediaLibraryService. -->
+        <activity
+            android:name="androidx.media3.session.BluetoothValidationActivity"
+            tools:node="remove" />
         <!-- usesCleartextTraffic for browser supporting opening http:// links -->
 
         <activity-alias

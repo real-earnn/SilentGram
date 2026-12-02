@@ -444,7 +444,7 @@ public class SilentVoiceTranscribe {
                 return null;
             }
             final org.telegram.ui.Dictation.DictationAsr.Route route = org.telegram.ui.Dictation.DictationAsr.route(
-                    org.telegram.ui.Dictation.DictationLanguages.collectForFile(msg.getDialogId()), false);
+                    org.telegram.ui.Dictation.DictationLanguages.collectForFile(msg.getDialogId()));
             final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
             final String[] out = new String[1];
             final Runnable[] cancelRef = new Runnable[1];
