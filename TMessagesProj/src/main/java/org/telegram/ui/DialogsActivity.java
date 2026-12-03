@@ -4535,13 +4535,14 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                         wasManualScroll = false;
                         disableActionBarScrolling = false;
-                        if (silentScrollBarsHidden) {
-                            setSilentScrollBarsHidden(false);
-                        }
-                        boolean atVeryTop = !recyclerView.canScrollVertically(-1);
-                        if (atVeryTop || !silentLastScrollDown) {
-                            if (silentTopHeaderHidden) {
-                                setSilentTopHeaderHidden(false);
+                        if (viewPage == viewPages[0]) {
+                            if (silentScrollBarsHidden) {
+                                setSilentScrollBarsHidden(false);
+                            }
+                            if (isSilentInTopArea(viewPage) || !silentLastScrollDown) {
+                                if (silentTopHeaderHidden) {
+                                    setSilentTopHeaderHidden(false);
+                                }
                             }
                         }
                         if (waitingForScrollFinished) {
@@ -4559,16 +4560,26 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
                 @Override
                 public void onScrolled(RecyclerView recyclerView, int dx, int dy) {
-                    if (wasManualScroll && dy != 0 && !searching && (actionBar == null || !actionBar.isActionModeShowed())) {
-                        AndroidUtilities.cancelRunOnUIThread(silentScrollBarsRestoreRunnable);
-                        silentLastScrollDown = dy > 0;
-                        silentScrollAccumDy += Math.abs(dy);
-                        if (silentScrollAccumDy > dp(36)) {
-                            if (!silentScrollBarsHidden) {
-                                setSilentScrollBarsHidden(true);
+                    if (viewPage == viewPages[0] && !searching && (actionBar == null || !actionBar.isActionModeShowed())) {
+                        if (isSilentInTopArea(viewPage)) {
+                            silentScrollAccumDy = 0;
+                            if (silentTopHeaderHidden) {
+                                setSilentTopHeaderHidden(false);
                             }
-                            if (!silentTopHeaderHidden) {
-                                setSilentTopHeaderHidden(true);
+                            if (silentScrollBarsHidden) {
+                                setSilentScrollBarsHidden(false);
+                            }
+                        } else if (scrollingManually && dy != 0) {
+                            AndroidUtilities.cancelRunOnUIThread(silentScrollBarsRestoreRunnable);
+                            silentLastScrollDown = dy > 0;
+                            silentScrollAccumDy += Math.abs(dy);
+                            if (silentScrollAccumDy > dp(36)) {
+                                if (!silentScrollBarsHidden) {
+                                    setSilentScrollBarsHidden(true);
+                                }
+                                if (dy > 0 && !silentTopHeaderHidden) {
+                                    setSilentTopHeaderHidden(true);
+                                }
                             }
                         }
                     }
@@ -6922,6 +6933,28 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private ValueAnimator silentScrollBarsAnimator;
     private ValueAnimator silentTopHeaderAnimator;
     private final Runnable silentScrollBarsRestoreRunnable = () -> setSilentScrollBarsHidden(false);
+
+    private boolean isSilentInTopArea(ViewPage page) {
+        if (page == null || page.listView == null || page.layoutManager == null) {
+            return true;
+        }
+        if (!page.listView.canScrollVertically(-1)) {
+            return true;
+        }
+        final boolean hiddenArchive = hasHiddenArchive() && page.dialogsType == DIALOGS_TYPE_DEFAULT;
+        if (hiddenArchive && page.layoutManager.findFirstVisibleItemPosition() == 0) {
+            return true;
+        }
+        final int topIndex = hiddenArchive ? 1 : 0;
+        final RecyclerView.ViewHolder holder = page.listView.findViewHolderForLayoutPosition(topIndex);
+        if (holder != null) {
+            final int visiblePartAfterScroll = page.listView.getPaddingTop() - holder.itemView.getTop();
+            if (visiblePartAfterScroll < getMaxScrollYOffset() - dp(4)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private void setSilentTopHeaderHidden(boolean hidden) {
         if (onlySelect || folderId != 0 || communityId != 0 || initialDialogsType != DIALOGS_TYPE_DEFAULT) {

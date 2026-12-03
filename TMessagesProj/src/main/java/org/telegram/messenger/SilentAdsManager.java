@@ -56,21 +56,12 @@ public class SilentAdsManager {
     public static final String TEST_NATIVE_AD_UNIT_ID = "ca-app-pub-3940256099942544/2247696110";
 
     /**
-     * TEST ADS (user order 2026-11-23 ~02:10 PKT): this build uses
-     * Google's official TEST IDs — test App ID in the manifest, test
-     * Native ad unit in code. Reason: the user's AdMob account
-     * application was DECLINED twice ("does not meet our program
-     * criteria" — most likely because SilentGram is not published on
-     * Play Store yet, still in closed testing, so AdMob has no live app
-     * to review). Real ads will NOT serve until the application is
-     * re-accepted AND the app is published + linked + readiness-reviewed.
-     * Test ads always fill, are labelled "Test Ad" in the headline, and
-     * carry zero invalid-traffic risk. NEVER click real ads.
-     * RELEASE SWITCH (one change in each of two places): set
-     * USE_TEST_ADS = false below AND swap the manifest APPLICATION_ID
-     * meta-data to the real App ID above. That is the whole swap.
+     * Production AdMob mode: uses the real App ID (also set in AndroidManifest.xml)
+     * and real Native ad unit ID. While the AdMob account is under review, no-fill
+     * responses cleanly show nothing (zero test ads); once approved, live ads start
+     * serving automatically without another app update.
      */
-    public static final boolean USE_TEST_ADS = true;
+    public static final boolean USE_TEST_ADS = false;
 
     /** The App ID actually used (test ID while USE_TEST_ADS; mirrors the manifest). */
     public static String getActiveAppId() {
