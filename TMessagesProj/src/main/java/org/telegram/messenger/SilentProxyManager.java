@@ -141,8 +141,9 @@ public class SilentProxyManager {
     // /api/proxies is the full list, used only as a fallback.
     // No limit here — the limit=50 cap is gone: the app fetches every
     // live proxy, probes them, and keeps only the top 10 (see MAX_PROXIES).
-    private static final String API_LIVE_URL = "https://silentgram-proxy.silenthost.site/api/live?limit=1000";
+    private static final String API_LIVE_URL = "https://silentgram-proxy.silenthost.site/api/live?limit=30";
     private static final String API_URL = "https://silentgram-proxy.silenthost.site/api/proxies";
+    private static final int MAX_FETCH_CANDIDATES = 25;
     // SilentGram T: OUR OWN MTProto proxy (VPS, mtg, port 443, Fake-TLS).
     // Always live — verified in milliseconds on Telegram Web, official
     // Telegram mobile and SilentGram — so it is the first-connect on
@@ -653,7 +654,6 @@ public class SilentProxyManager {
         // maybeDailyFetch), or when the saved proxies are mostly dead
         // (see the open-round hook in probeAndConnect).
         fastOpenRound();
-        maybeDailyFetch();
         startDownloadWatchdog();
         startProxyWatcher();
         startConnectingWatchdog();
@@ -666,7 +666,7 @@ public class SilentProxyManager {
      * let the gate switch to the fastest verified one. No API fetch
      * here: on every open the app uses what it already has (ours +
      * last-connected + saved top 10); the API is hit only when this
-     * round finds too few live saved proxies.
+     * round finds too few live saved proxies or a daily slot is due.
      */
     private static void fastOpenRound() {
         SharedConfig.loadProxyList();
@@ -731,13 +731,14 @@ public class SilentProxyManager {
         }
         fetching = true;
         new Thread(() -> {
+            try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            } catch (Throwable ignored) {
+            }
             boolean ok = false;
             try {
-                // /api/live first (the FULL daily live list, fastest first
-                // by the API's latency). Fall back to the full list
-                // (also latency-sorted). No cap here — the whole list is
-                // fetched and probed; only the fastest 10 by on-device
-                // latency are kept (see pruneManagedToTop).
+                // /api/live first (fastest-first by the API's latency, capped at top 30
+                // so a fetch round finishes in ~4s instead of a 3.5-minute 565-socket storm).
                 List<ProxySettings> proxies = fullOnly ? null : fetchFromUrl(API_LIVE_URL);
                 if (proxies == null || proxies.isEmpty()) {
                     proxies = fetchFromUrl(API_URL);
@@ -842,11 +843,9 @@ public class SilentProxyManager {
      * SilentGram S: build the probe-round candidate list and probe it.
      * Nothing is saved here — the keep decision is made AFTER the round
      * (see pruneManagedToTop), by ON-DEVICE measured latency, never by
-     * the API's latency. Candidates are today's fetched list PLUS
-     * yesterday's kept managed proxies (so the top 10 is chosen across
-     * both days) PLUS the current proxy. Fetched proxies are probed in
-     * memory (a ProxyInfo that is not saved yet); only the winners are
-     * saved. Proxies the user added by hand are never touched.
+     * the API's latency. Candidates are today's top fetched list (capped at
+     * MAX_FETCH_CANDIDATES) PLUS yesterday's kept managed proxies PLUS the
+     * current proxy. Proxies the user added by hand are never touched.
      */
     private static void applyProxies(List<ProxySettings> proxies) {
         SharedConfig.loadProxyList();
@@ -868,14 +867,13 @@ public class SilentProxyManager {
                 savedManagedInfos.add(info);
             }
         }
-        // Candidate list: today's fetched proxies (dedup), then yesterday's
-        // kept ones not in today's fetch, then the current proxy. A fetched
-        // proxy that is already saved reuses its saved ProxyInfo; a new one
-        // gets an in-memory ProxyInfo (saved later only if it makes the
-        // top 10 — see pruneManagedToTop).
         HashSet<String> seen = new HashSet<>();
         ArrayList<SharedConfig.ProxyInfo> candidates = new ArrayList<>();
+        int fetchedAdded = 0;
         for (ProxySettings settings : proxies) {
+            if (fetchedAdded >= MAX_FETCH_CANDIDATES) {
+                break;
+            }
             String key = settings.getAddress() + ":" + settings.getPort();
             if (!seen.add(key)) {
                 continue;
@@ -894,6 +892,7 @@ public class SilentProxyManager {
                 }
             }
             candidates.add(existing != null ? existing : new SharedConfig.ProxyInfo(settings));
+            fetchedAdded++;
         }
         for (SharedConfig.ProxyInfo info : savedManagedInfos) {
             String key = info.settings.getAddress() + ":" + info.settings.getPort();
@@ -910,17 +909,6 @@ public class SilentProxyManager {
         }
 
         // SilentGram K6b: Telegram's own proxy rotation stays OFF.
-        // ProxyRotationController.switchToAvailable() switches away from
-        // the current proxy to the lowest-ping OTHER available proxy
-        // whenever a check completes — unconditionally, with no
-        // threshold — and every switch re-triggers its 10s check timer
-        // (it fires on ConnectingToProxy, which a switch itself causes),
-        // so it ping-ponged between proxies, reconnected again and
-        // again, and undid this manager's switch to the fastest proxy.
-        // Our setProxySettings posts no proxySettingsChanged
-        // notification either, so nothing ever cancelled its pending
-        // check. The K6b watcher below owns switching now; rotation
-        // would only fight it.
         SharedConfig.proxyRotationEnabled = false;
         SharedPreferences mainPrefs = MessagesController.getGlobalMainSettings();
         mainPrefs.edit().putBoolean("proxyRotationEnabled", false).apply();
@@ -930,42 +918,20 @@ public class SilentProxyManager {
     }
 
     /**
-     * Probe every proxy in parallel (fast TCP connect + MTProto handshake)
-     * and connect to the FIRST one that verifies live — in probe-finish
-     * order, whatever its ms. The rest keep being probed in the
-     * background, and the gate switches to the fastest verified proxy
-     * once it is known (see tryConnectFastest).
-     *
-     * How: candidates are sorted fastest-first by effective latency (the
-     * API's latency_ms when present, else the app's own probe time), and
-     * each probe records its result. A dead candidate simply falls
-     * through to the next one, and a proxy the download watchdog blocked
-     * is skipped the same way.
+     * Probe top candidates in parallel (fast TCP connect + MTProto handshake)
+     * and connect to the fastest verified proxy. Stops probing remaining
+     * candidates as soon as the native handshake budget is spent and at least
+     * 3 proxies verified live, preventing multi-minute background socket floods.
      */
     private static void probeAndConnect(List<SharedConfig.ProxyInfo> candidates, boolean watcherRound, boolean openRound) {
-        // One probe round at a time: the fetch round and the
-        // watcher round share the latency maps and the gate, so a second
-        // round starting mid-round would corrupt both decisions. The
-        // skipped round is not lost — the watcher runs again in a few
-        // minutes and the fetch is retried on the next open.
         if (!roundRunning.compareAndSet(false, true)) {
             FileLog.d("SilentProxy: probe round already running — skipping this " + (watcherRound ? "watcher" : "fetch") + " round");
             return;
         }
         bestInfo.set(null);
         bestLatencyMs.set(Long.MAX_VALUE);
-        // SilentGram v2.0.21: a fresh round gets a fresh shed verdict —
-        // a stale one from the previous round would mislabel this
-        // round's diagnostic (see logRoundDiagnostic).
         lastShedOutcome = "not evaluated yet";
-        // Fastest-first by effective latency (unknown sorts last). The
-        // connect gate below walks this order, so the winner is always the
-        // lowest-latency LIVE proxy.
         final List<SharedConfig.ProxyInfo> ranked = new ArrayList<>(candidates);
-        // SilentGram K6: always probe the CURRENT proxy too, even if it
-        // dropped out of this fetch's list — otherwise its latency is
-        // never re-measured and a stale low number keeps a dead or slow
-        // proxy active forever.
         SharedConfig.ProxyInfo current = SharedConfig.currentProxy;
         if (current != null) {
             boolean currentIncluded = false;
@@ -986,15 +952,10 @@ public class SilentProxyManager {
             }
         });
         final int n = ranked.size();
-        // Probe outcome per slot, in ranked order: 0 = pending, 1 = live
-        // (verified by a real MTProto handshake), 2 = dead/failed,
-        // 3 = live by TCP only (handshake failed/timed out, fallback only).
         final int[] state = new int[n];
         final Object gateLock = new Object();
         final AtomicBoolean decisionMade = new AtomicBoolean(false);
         final AtomicBoolean connectedOnce = new AtomicBoolean(SharedConfig.currentProxy != null && SharedConfig.isProxyEnabled());
-        // If we already have an active proxy, remember its latency as the bar
-        // a challenger must beat (unknown -> the round's fastest wins).
         final long activeLatency = currentLatencyMs.get();
         CountDownLatch done = new CountDownLatch(n);
         ExecutorService pool = Executors.newFixedThreadPool(PROBE_THREADS, r -> {
@@ -1008,14 +969,8 @@ public class SilentProxyManager {
             t.setDaemon(true);
             return t;
         });
-        // SilentGram V: native handshake checks are budgeted per round (see
-        // NATIVE_CHECK_BUDGET_PER_ROUND). Tasks are submitted fastest-first,
-        // so the budget lands on the top candidates.
         final AtomicInteger nativeCheckBudget = new AtomicInteger(NATIVE_CHECK_BUDGET_PER_ROUND);
-        // SilentGram T: submit OUR proxy's probe first (it is the
-        // first-connect), then the CURRENT proxy's — the gate needs to
-        // know quickly whether each is dead (so it can switch right
-        // away) or alive. The ranked order (gate scan order) is unchanged.
+        final AtomicInteger verifiedCount = new AtomicInteger(0);
         ArrayList<Integer> submitOrder = new ArrayList<>();
         int ownIdx = -1;
         int curIdx = -1;
@@ -1038,31 +993,25 @@ public class SilentProxyManager {
                 submitOrder.add(i);
             }
         }
+        final int finalOwnIdx = ownIdx;
+        final int finalCurIdx = curIdx;
         for (int idx : submitOrder) {
             final int index = idx;
             final SharedConfig.ProxyInfo info = ranked.get(index);
             pool.execute(() -> {
                 try {
+                    // Once all native handshake checks are spent and >= 3 proxies
+                    // already verified live, skip probing remaining tail candidates.
+                    if (index != finalOwnIdx && index != finalCurIdx && nativeCheckBudget.get() <= 0 && verifiedCount.get() >= 3) {
+                        return;
+                    }
                     String key = proxyKey(info);
                     long tcpMs = probeLatency(info.settings.getAddress(), info.settings.getPort());
                     long ms = tcpMs;
                     boolean verified = false;
                     if (tcpMs >= 0 && nativeCheckBudget.getAndDecrement() > 0) {
-                        // SilentGram I6: a bare TCP connect only proves the
-                        // proxy accepts connections — some proxies do that
-                        // and then never deliver MTProto data (premium emoji
-                        // and files just never arrive). Verify with a real
-                        // MTProto handshake before trusting the proxy.
-                        // SilentGram V: the budget above caps native checks
-                        // per round — without it the native 4-slot check
-                        // queue floods and ProxyListActivity's checks never
-                        // complete ("Checking..." forever). A TCP-live proxy
-                        // that gets no native check this round falls through
-                        // to state 3 (TCP-only, fallback) below.
                         long checkMs = verifyProxyWithHandshake(info);
                         if (checkMs == -2) {
-                            // No account signed in yet — nothing to check
-                            // against; trust the TCP probe (as before).
                             verified = true;
                         } else if (checkMs >= 0) {
                             verified = true;
@@ -1071,16 +1020,11 @@ public class SilentProxyManager {
                     }
                     synchronized (gateLock) {
                         if (tcpMs >= 0 && verified) {
-                            // Verified by a real MTProto handshake: this is
-                            // a usable on-device latency — record it, and
-                            // publish it as the proxy's ping so the list UI
-                            // ("Available, Ping X ms") shows the same number
-                            // the switch decision uses.
+                            verifiedCount.incrementAndGet();
                             probeLatencyByKey.put(key, ms);
                             info.ping = ms;
                             info.available = true;
                             state[index] = 1;
-                            // Track the fastest VERIFIED proxy (log only).
                             while (true) {
                                 long best = bestLatencyMs.get();
                                 if (ms >= best) {
@@ -1092,22 +1036,11 @@ public class SilentProxyManager {
                                 }
                             }
                         } else if (tcpMs >= 0) {
-                            // TCP connects but the MTProto handshake failed
-                            // or timed out (state 3). The TCP time is NOT a
-                            // usable latency — never store it as one, and
-                            // never show it as the proxy's ping: the list
-                            // would claim "Ping 4 ms" for a proxy the gate
-                            // will never pick. Same convention as
-                            // ProxyListActivity (handshake fail -> ping 0,
-                            // unavailable).
                             probeLatencyByKey.put(key, -1L);
                             info.ping = 0;
                             info.available = false;
                             state[index] = 3;
                         } else {
-                            // SilentGram K6: record the failure so a stale
-                            // probe time from an earlier round is never
-                            // mistaken for a fresh measurement.
                             probeLatencyByKey.put(key, -1L);
                             info.available = false;
                             state[index] = 2;
@@ -1122,49 +1055,27 @@ public class SilentProxyManager {
             });
         }
         pool.shutdown();
-        // Wait for all probes in the background so we can log the outcome
-        // and clean up dead proxies; the user is NOT blocked on this — the
-        // first live proxy already connected through the gate above.
-        // Await long enough for every wave (hundreds of candidates now,
-        // 10 threads, ~8s handshake check each — a full round usually
-        // lands inside this budget since most handshakes are fast).
-        // SilentGram T: how many proxies verified live in this round
-        // (for the open-round API-fetch decision below).
         final AtomicInteger openVerifiedLive = new AtomicInteger(0);
         new Thread(() -> {
             try {
                 try {
-                    done.await(120, TimeUnit.SECONDS);
-                } catch (InterruptedException ignored) {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                } catch (Throwable ignored) {
                 }
-                // SilentGram V: do not clear roundRunning while probe tasks
-                // are still issuing native checks — pool.shutdown() alone
-                // does not stop running tasks, and a new round starting on
-                // top of the old one's still-running checks re-floods the
-                // native check queue (see NATIVE_CHECK_BUDGET_PER_ROUND).
                 try {
-                    pool.awaitTermination(15, TimeUnit.SECONDS);
+                    done.await(45, TimeUnit.SECONDS);
                 } catch (InterruptedException ignored) {
                 }
-                // Safety net: if the last probe's gate call was missed, decide
-                // now that every probe resolved.
+                try {
+                    pool.awaitTermination(10, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                }
                 tryConnectFastest(ranked, state, gateLock, decisionMade, connectedOnce, activeLatency);
-                // SilentGram v2.0.21: report this round before cleanup /
-                // pruning changes the picture (see logRoundDiagnostic).
                 logRoundDiagnostic(ranked, state, watcherRound, openRound, current, activeLatency, nativeCheckBudget.get());
-                // SilentGram K7: drop proxies that are dead this round — only
-                // when the round proves the user's own network is fine.
                 cleanupDeadProxies(ranked, state);
-                // SilentGram S: keep only the fastest MAX_PROXIES by
-                // on-device measured latency (fetch rounds only — the
-                // watcher re-probes the kept set).
                 if (!watcherRound) {
                     pruneManagedToTop(ranked, state);
                 }
-                // SilentGram K6b: a watcher round reports back so an
-                // unstable current proxy can be abandoned (see
-                // noteWatcherRound). Fetch rounds do not need this — the
-                // gate already switched them when a verified proxy won.
                 if (watcherRound) {
                     noteWatcherRound(ranked, state);
                 }
@@ -1186,21 +1097,8 @@ public class SilentProxyManager {
             } finally {
                 roundRunning.set(false);
             }
-            // SilentGram T: open round — if too few saved proxies
-            // verified live, the saved list is stale; fetch today's
-            // list from the API now. This is the ONLY API hit on open,
-            // and only when needed. It runs after roundRunning is
-            // cleared, so the fetch round is not skipped as "already
-            // running".
-            // SilentGram W: never fetch (and therefore never switch to a
-            // public proxy) before login — pre-login the handshake check
-            // returns -2 (trust TCP), so a TCP-live/MTProto-dead public
-            // proxy scores "verified", the gate switches the login
-            // handshake onto it, and sendCode never returns. The login
-            // stays pinned to OUR proxy until the account is activated;
-            // the fetch resumes on the next round after login.
-            if (openRound && openVerifiedLive.get() < 3 && UserConfig.getInstance(UserConfig.selectedAccount).isClientActivated()) {
-                FileLog.d("SilentProxy: T open round found only " + openVerifiedLive.get() + " live saved proxies — fetching fresh list from API");
+            if (openRound && (openVerifiedLive.get() < 3 || isDailyFetchDue()) && UserConfig.getInstance(UserConfig.selectedAccount).isClientActivated()) {
+                FileLog.d("SilentProxy: T open round triggering single clean API fetch (live=" + openVerifiedLive.get() + ")");
                 refreshAsync();
             }
             // SilentGram X: fetch round — the fetched list verified ZERO live

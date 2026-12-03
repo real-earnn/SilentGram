@@ -233,11 +233,16 @@ public class FileLoader extends BaseController {
     public static FileLoader getInstance(int num) {
         FileLoader localInstance = Instance[num];
         if (localInstance == null) {
+            boolean created = false;
             synchronized (FileLoader.class) {
                 localInstance = Instance[num];
                 if (localInstance == null) {
                     Instance[num] = localInstance = new FileLoader(num);
+                    created = true;
                 }
+            }
+            if (created) {
+                ImageLoader.attachFileLoaderDelegateIfInitialized(num);
             }
         }
         return localInstance;

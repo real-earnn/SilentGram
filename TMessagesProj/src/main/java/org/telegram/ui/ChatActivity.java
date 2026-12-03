@@ -587,6 +587,31 @@ public class ChatActivity extends BaseFragment implements
             }
         }
     }
+
+    /**
+     * SilentGram: Jump to the TRUE very first message of any channel, group, topic,
+     * or personal chat. Using message id=1 failed whenever post #1 was deleted or
+     * in personal chats where message IDs are global (e.g. first msg = #483921).
+     * jumpToDate(1356998400) [2013-01-01, before Telegram launched] asks the server
+     * for the exact earliest messages in this peer via TL_messages_getHistory.
+     */
+    private void silentJumpToFirstMessage() {
+        if (messages == null || messages.isEmpty()) {
+            return;
+        }
+        // If we already loaded all the way to the oldest message in memory, scroll straight to it.
+        if (endReached[0] || DialogObject.isEncryptedDialog(dialog_id)) {
+            for (int a = messages.size() - 1; a >= 0; a--) {
+                MessageObject oldest = messages.get(a);
+                if (oldest != null && oldest.getId() != 0 && !oldest.isSponsored()) {
+                    scrollToMessageId(oldest.getId(), 0, false, oldest.getDialogId() == mergeDialogId ? 1 : 0, true, 0);
+                    return;
+                }
+            }
+            return;
+        }
+        jumpToDate(1356998400);
+    }
     private int reactionsMentionCount;
     private int pollVotesMentionCount;
     public Bulletin messageSeenPrivacyBulletin;
@@ -7518,7 +7543,7 @@ public class ChatActivity extends BaseFragment implements
             silentJumpFirstButton.setScaleY(0.7f);
             silentJumpFirstButton.setOnClickListener(v -> {
                 setSilentJumpFirstVisible(false, true);
-                scrollToMessageId(1, 0, false, 0, true, 0);
+                silentJumpToFirstMessage();
             });
             contentView.addView(silentJumpFirstButton, indexToAdd >= 0 ? indexToAdd + 1 : -1,
                     LayoutHelper.createFrame(44, 44, Gravity.RIGHT | Gravity.BOTTOM, 0, 0, 7, 10));
@@ -27170,6 +27195,11 @@ public class ChatActivity extends BaseFragment implements
     private Pattern sponsoredUrlPattern;
     private MessageObject botSponsoredMessage;
     private void addSponsoredMessages(boolean animated) {
+        // SilentGram: never show Telegram's own native channel/bot sponsored ads.
+        return;
+    }
+
+    private void addSponsoredMessagesDisabled(boolean animated) {
         if (sponsoredMessagesAdded || chatMode != 0 || !ChatObject.isChannel(currentChat) && !UserObject.isBot(currentUser) || !forwardEndReached[0] || getUserConfig().isPremium() && getMessagesController().isSponsoredDisabled() || isReport()) {
             return;
         }

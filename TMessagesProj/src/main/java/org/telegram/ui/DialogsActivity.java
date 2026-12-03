@@ -3498,7 +3498,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 // CACHE_TYPE_EMOJI_STATUS, which upstream caps at 2 plays
                 // and then freezes. Same header emoji as DialogStoriesCell's
                 // emojiStatusView, shown while the strip is collapsed.
-                statusDrawable = new AnimatedEmojiDrawable.SwapAnimatedEmojiDrawable(null, dp(26), AnimatedEmojiDrawable.CACHE_TYPE_SILENTGRAM_HEADER_STATUS);
+                statusDrawable = new AnimatedEmojiDrawable.SwapAnimatedEmojiDrawable(null, dp(26), AnimatedEmojiDrawable.CACHE_TYPE_EMOJI_STATUS);
                 statusDrawable.center = true;
                 // SilentGram: the home title is the plain "SilentGram" text
                 // (AppName). Note the title you see while SCROLLING is not
@@ -7326,6 +7326,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 }
             }, 800);
         }
+        if (statusDrawable != null) {
+            statusDrawable.attach();
+        }
         if (dialogStoriesCell != null) {
             dialogStoriesCell.onResume();
         }
@@ -7564,6 +7567,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
         if (silentScrollBarsHidden) {
             setSilentScrollBarsHidden(false);
+        }
+        if (statusDrawable != null) {
+            statusDrawable.detach();
         }
         if (storiesBulletin != null) {
             storiesBulletin.hide();
