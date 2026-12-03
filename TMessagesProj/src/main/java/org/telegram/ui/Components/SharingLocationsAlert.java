@@ -184,6 +184,9 @@ public class SharingLocationsAlert extends BottomSheet implements NotificationCe
         pickerBottomLayout.cancelButton.setText(LocaleController.getString(R.string.StopAllLocationSharings));
         pickerBottomLayout.cancelButton.setOnClickListener(view -> {
             for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                if (!UserConfig.getInstance(a).isClientActivated()) {
+                    continue;
+                }
                 LocationController.getInstance(a).removeAllLocationSharings();
             }
             dismiss();
@@ -232,6 +235,9 @@ public class SharingLocationsAlert extends BottomSheet implements NotificationCe
 
     private LocationController.SharingLocationInfo getLocation(int position) {
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            if (!UserConfig.getInstance(a).isClientActivated()) {
+                continue;
+            }
             ArrayList<LocationController.SharingLocationInfo> infos = LocationController.getInstance(a).sharingLocationsUI;
             if (position >= infos.size()) {
                 position -= infos.size();

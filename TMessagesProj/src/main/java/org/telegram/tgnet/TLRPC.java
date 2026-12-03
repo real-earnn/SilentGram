@@ -62023,6 +62023,8 @@ public class TLRPC {
         public long id; //custom
         public int pinnedNum; //custom
         public boolean isFolder; //custom
+        public transient long silentSortDate; //custom
+        public transient int silentFilterPinNum; //custom
 
         private static Dialog fromConstructor(int constructor) {
             switch (constructor) {

@@ -1115,6 +1115,8 @@ public class MessagesController extends BaseController implements NotificationCe
         public int flags;
         public ArrayList<Long> alwaysShow = new ArrayList<>();
         public ArrayList<Long> neverShow = new ArrayList<>();
+        public transient long[] silentFastAlwaysShow;
+        public transient long[] silentFastNeverShow;
         public LongSparseIntArray pinnedDialogs = new LongSparseIntArray();
         public ArrayList<TLRPC.Dialog> dialogs = new ArrayList<>();
         public ArrayList<TLRPC.Dialog> dialogsForward = new ArrayList<>();
@@ -1126,6 +1128,43 @@ public class MessagesController extends BaseController implements NotificationCe
         private static int dialogFilterPointer = 10;
         public int localId = dialogFilterPointer++;
         public boolean locked;
+
+        public void prepareFastLookup() {
+            if (neverShow == null || neverShow.isEmpty()) {
+                silentFastNeverShow = null;
+            } else {
+                long[] arr = new long[neverShow.size()];
+                for (int i = 0; i < arr.length; i++) {
+                    Long v = neverShow.get(i);
+                    arr[i] = v != null ? v : 0L;
+                }
+                Arrays.sort(arr);
+                silentFastNeverShow = arr;
+            }
+            if (alwaysShow == null || alwaysShow.isEmpty()) {
+                silentFastAlwaysShow = null;
+            } else {
+                long[] arr = new long[alwaysShow.size()];
+                for (int i = 0; i < arr.length; i++) {
+                    Long v = alwaysShow.get(i);
+                    arr[i] = v != null ? v : 0L;
+                }
+                Arrays.sort(arr);
+                silentFastAlwaysShow = arr;
+            }
+        }
+
+        public void clearFastLookup() {
+            silentFastNeverShow = null;
+            silentFastAlwaysShow = null;
+        }
+
+        private static boolean containsId(long[] fastSorted, ArrayList<Long> list, long dialogId) {
+            if (fastSorted != null) {
+                return Arrays.binarySearch(fastSorted, dialogId) >= 0;
+            }
+            return list != null && !list.isEmpty() && list.contains(dialogId);
+        }
 
         public boolean includesDialog(AccountInstance accountInstance, long dialogId) {
             MessagesController messagesController = accountInstance.getMessagesController();
@@ -1154,10 +1193,10 @@ public class MessagesController extends BaseController implements NotificationCe
         /** ignoreRead: skip the exclude_read check (a read dialog kept in the list while it is open) */
         public boolean includesDialog(AccountInstance accountInstance, long dialogId, TLRPC.Dialog d, boolean ignoreRead) {
             if (accountInstance.getMessagesController().isNewsOnlyDialog(dialogId)) return false;
-            if (neverShow.contains(dialogId)) {
+            if (containsId(silentFastNeverShow, neverShow, dialogId)) {
                 return false;
             }
-            if (alwaysShow.contains(dialogId)) {
+            if (containsId(silentFastAlwaysShow, alwaysShow, dialogId)) {
                 return true;
             }
             if (d.folder_id != 0 && (flags & DIALOG_FILTER_FLAG_EXCLUDE_ARCHIVED) != 0) {
@@ -1442,9 +1481,17 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     private DialogFilter sortingDialogFilter;
+    private boolean silentUsePrecomputedSortFields;
     private final Comparator<TLRPC.Dialog> dialogDateComparator = (dialog1, dialog2) -> {
-        int pinnedNum1 = sortingDialogFilter == null ? Integer.MIN_VALUE : sortingDialogFilter.pinnedDialogs.get(dialog1.id, Integer.MIN_VALUE);
-        int pinnedNum2 = sortingDialogFilter == null ? Integer.MIN_VALUE : sortingDialogFilter.pinnedDialogs.get(dialog2.id, Integer.MIN_VALUE);
+        int pinnedNum1;
+        int pinnedNum2;
+        if (silentUsePrecomputedSortFields) {
+            pinnedNum1 = dialog1.silentFilterPinNum;
+            pinnedNum2 = dialog2.silentFilterPinNum;
+        } else {
+            pinnedNum1 = sortingDialogFilter == null ? Integer.MIN_VALUE : sortingDialogFilter.pinnedDialogs.get(dialog1.id, Integer.MIN_VALUE);
+            pinnedNum2 = sortingDialogFilter == null ? Integer.MIN_VALUE : sortingDialogFilter.pinnedDialogs.get(dialog2.id, Integer.MIN_VALUE);
+        }
         if (dialog1 instanceof TLRPC.TL_dialogFolder && !(dialog2 instanceof TLRPC.TL_dialogFolder)) {
             return -1;
         } else if (!(dialog1 instanceof TLRPC.TL_dialogFolder) && dialog2 instanceof TLRPC.TL_dialogFolder) {
@@ -1462,9 +1509,16 @@ public class MessagesController extends BaseController implements NotificationCe
                 return 0;
             }
         }
-        MediaDataController mediaDataController = getMediaDataController();
-        long date1 = DialogObject.getLastMessageOrDraftDate(dialog1, mediaDataController.getDraft(dialog1.id, 0));
-        long date2 = DialogObject.getLastMessageOrDraftDate(dialog2, mediaDataController.getDraft(dialog2.id, 0));
+        long date1;
+        long date2;
+        if (silentUsePrecomputedSortFields) {
+            date1 = dialog1.silentSortDate;
+            date2 = dialog2.silentSortDate;
+        } else {
+            MediaDataController mediaDataController = getMediaDataController();
+            date1 = DialogObject.getLastMessageOrDraftDate(dialog1, mediaDataController.getDraft(dialog1.id, 0));
+            date2 = DialogObject.getLastMessageOrDraftDate(dialog2, mediaDataController.getDraft(dialog2.id, 0));
+        }
         if (date1 < date2) {
             return 1;
         } else if (date1 > date2) {
@@ -1498,9 +1552,16 @@ public class MessagesController extends BaseController implements NotificationCe
                 return 0;
             }
         }
-        MediaDataController mediaDataController = getMediaDataController();
-        long date1 = DialogObject.getLastMessageOrDraftDate(dialog1, mediaDataController.getDraft(dialog1.id, 0));
-        long date2 = DialogObject.getLastMessageOrDraftDate(dialog2, mediaDataController.getDraft(dialog2.id, 0));
+        long date1;
+        long date2;
+        if (silentUsePrecomputedSortFields) {
+            date1 = dialog1.silentSortDate;
+            date2 = dialog2.silentSortDate;
+        } else {
+            MediaDataController mediaDataController = getMediaDataController();
+            date1 = DialogObject.getLastMessageOrDraftDate(dialog1, mediaDataController.getDraft(dialog1.id, 0));
+            date2 = DialogObject.getLastMessageOrDraftDate(dialog2, mediaDataController.getDraft(dialog2.id, 0));
+        }
         if (date1 < date2) {
             return 1;
         } else if (date1 > date2) {
@@ -1617,6 +1678,7 @@ public class MessagesController extends BaseController implements NotificationCe
             mainPreferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig" + currentAccount, Activity.MODE_PRIVATE);
             emojiPreferences = ApplicationLoader.applicationContext.getSharedPreferences("emoji" + currentAccount, Activity.MODE_PRIVATE);
         }
+        notificationsPreferences.registerOnSharedPreferenceChangeListener(silentNotifPrefsListener);
         long time = System.currentTimeMillis();
 
         remoteConfigLoaded = mainPreferences.getBoolean("remoteConfigLoaded", false);
@@ -19886,6 +19948,15 @@ public class MessagesController extends BaseController implements NotificationCe
         }
     }
 
+    private final LongSparseIntArray silentDialogMutedCache = new LongSparseIntArray();
+    private volatile long silentDialogMutedCacheStamp = 0;
+    private final SharedPreferences.OnSharedPreferenceChangeListener silentNotifPrefsListener = (prefs, key) -> {
+        synchronized (silentDialogMutedCache) {
+            silentDialogMutedCache.clear();
+            silentDialogMutedCacheStamp = SystemClock.elapsedRealtime();
+        }
+    };
+
     public boolean isDialogMuted(long dialogId, long topicId) {
         return isDialogMuted(dialogId, topicId, null);
     }
@@ -19895,6 +19966,29 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public boolean isDialogMuted(long dialogId, long topicId, TLRPC.Chat chat) {
+        if (topicId == 0 && chat == null) {
+            long now = SystemClock.elapsedRealtime();
+            synchronized (silentDialogMutedCache) {
+                if (now - silentDialogMutedCacheStamp > 30_000L) {
+                    silentDialogMutedCache.clear();
+                    silentDialogMutedCacheStamp = now;
+                } else {
+                    int cached = silentDialogMutedCache.get(dialogId, -1);
+                    if (cached != -1) {
+                        return cached == 1;
+                    }
+                }
+            }
+            boolean muted = isDialogMutedUncached(dialogId, 0, null);
+            synchronized (silentDialogMutedCache) {
+                silentDialogMutedCache.put(dialogId, muted ? 1 : 0);
+            }
+            return muted;
+        }
+        return isDialogMutedUncached(dialogId, topicId, chat);
+    }
+
+    private boolean isDialogMutedUncached(long dialogId, long topicId, TLRPC.Chat chat) {
         int mute_type = notificationsPreferences.getInt("notify2_" + NotificationsController.getSharedPrefKey(dialogId, topicId), -1);
         if (mute_type == -1) {
             Boolean forceChannel;
@@ -20717,56 +20811,84 @@ public class MessagesController extends BaseController implements NotificationCe
         unreadUnmutedDialogs = 0;
         boolean selfAdded = false;
         long selfId = getUserConfig().getClientUserId();
-        if (selectedDialogFilter[0] != null || selectedDialogFilter[1] != null) {
-            for (int b = 0; b < selectedDialogFilter.length; b++) {
-                sortingDialogFilter = selectedDialogFilter[b];
-                if (sortingDialogFilter == null) {
-                    continue;
-                }
-                ArrayList<TLRPC.Dialog> dialogs = sortingDialogFilter.dialogs;
-                ArrayList<TLRPC.Dialog> dialogsForward = sortingDialogFilter.dialogsForward;
-                dialogs.clear();
-                dialogsForward.clear();
-                final boolean hidesRead = filterHidesRead(sortingDialogFilter);
-                try {
-                    Collections.sort(allDialogs, dialogDateComparator);
-                } catch (Exception e) {
-                    FileLog.e(e);
-                }
-                for (int a = 0, N = allDialogs.size(); a < N; a++) {
-                    final TLRPC.Dialog d = allDialogs.get(a);
-                    final boolean isCommunity = d instanceof TLRPC.TL_dialogCommunity;
-                    if (d instanceof TLRPC.TL_dialog || isCommunity) {
-                        long dialogId = d.id;
-                        if (isCommunity) {
-                            TLRPC.Chat community = getChat(-dialogId);
-                            if (community != null && !community.collapsed_in_dialogs) {
-                                continue;
-                            }
-                        }
 
-                        if (DialogObject.isEncryptedDialog(dialogId)) {
-                            TLRPC.EncryptedChat encryptedChat = getEncryptedChat(DialogObject.getEncryptedChatId(dialogId));
-                            if (encryptedChat != null) {
-                                dialogId = encryptedChat.user_id;
+        // SilentGram: precompute sort dates once in O(N) instead of calling
+        // MediaDataController.getDraft() O(N log N) times inside comparators,
+        // and sort allDialogs ONCE instead of 3 times per update.
+        final MediaDataController mediaDataController = getMediaDataController();
+        final boolean hasDrafts = mediaDataController.getDrafts() != null && mediaDataController.getDrafts().size() > 0;
+        for (int a = 0, N = allDialogs.size(); a < N; a++) {
+            final TLRPC.Dialog d = allDialogs.get(a);
+            d.silentSortDate = DialogObject.getLastMessageOrDraftDate(d, hasDrafts ? mediaDataController.getDraft(d.id, 0) : null);
+        }
+
+        silentUsePrecomputedSortFields = true;
+        try {
+            try {
+                Collections.sort(allDialogs, dialogComparator);
+            } catch (Exception e) {
+            }
+
+            if (selectedDialogFilter[0] != null || selectedDialogFilter[1] != null) {
+                final AccountInstance accountInstance = getAccountInstance();
+                for (int b = 0; b < selectedDialogFilter.length; b++) {
+                    sortingDialogFilter = selectedDialogFilter[b];
+                    if (sortingDialogFilter == null) {
+                        continue;
+                    }
+                    ArrayList<TLRPC.Dialog> dialogs = sortingDialogFilter.dialogs;
+                    ArrayList<TLRPC.Dialog> dialogsForward = sortingDialogFilter.dialogsForward;
+                    dialogs.clear();
+                    dialogsForward.clear();
+                    final boolean hidesRead = filterHidesRead(sortingDialogFilter);
+                    final boolean hasFilterPins = sortingDialogFilter.pinnedDialogs != null && sortingDialogFilter.pinnedDialogs.size() > 0;
+                    sortingDialogFilter.prepareFastLookup();
+                    try {
+                        for (int a = 0, N = allDialogs.size(); a < N; a++) {
+                            final TLRPC.Dialog d = allDialogs.get(a);
+                            final boolean isCommunity = d instanceof TLRPC.TL_dialogCommunity;
+                            if (d instanceof TLRPC.TL_dialog || isCommunity) {
+                                long dialogId = d.id;
+                                if (isCommunity) {
+                                    TLRPC.Chat community = getChat(-dialogId);
+                                    if (community != null && !community.collapsed_in_dialogs) {
+                                        continue;
+                                    }
+                                }
+
+                                if (DialogObject.isEncryptedDialog(dialogId)) {
+                                    TLRPC.EncryptedChat encryptedChat = getEncryptedChat(DialogObject.getEncryptedChatId(dialogId));
+                                    if (encryptedChat != null) {
+                                        dialogId = encryptedChat.user_id;
+                                    }
+                                }
+                                final boolean kept = hidesRead && isKeptInUnreadList(d, dialogId);
+                                if (sortingDialogFilter.includesDialog(accountInstance, dialogId, d, kept)) {
+                                    d.silentFilterPinNum = hasFilterPins ? sortingDialogFilter.pinnedDialogs.get(d.id, Integer.MIN_VALUE) : Integer.MIN_VALUE;
+                                    if (canAddToForward(d)) {
+                                        dialogsForward.add(d);
+                                    }
+                                    // the "Show Unread" mode drops read dialogs at the end, once the community lists are built
+                                    dialogs.add(d);
+                                }
                             }
                         }
-                        final boolean kept = hidesRead && isKeptInUnreadList(d, dialogId);
-                        if (sortingDialogFilter.includesDialog(getAccountInstance(), dialogId, d, kept)) {
-                            if (canAddToForward(d)) {
-                                dialogsForward.add(d);
-                            }
-                            // the "Show Unread" mode drops read dialogs at the end, once the community lists are built
-                            dialogs.add(d);
+                    } finally {
+                        sortingDialogFilter.clearFastLookup();
+                    }
+                    try {
+                        Collections.sort(dialogs, dialogDateComparator);
+                        if (!dialogsForward.isEmpty()) {
+                            Collections.sort(dialogsForward, dialogDateComparator);
                         }
+                    } catch (Exception e) {
+                        FileLog.e(e);
                     }
                 }
             }
+        } finally {
+            silentUsePrecomputedSortFields = false;
         }
-
-        try {
-            Collections.sort(allDialogs, dialogComparator);
-        } catch (Exception e) {}
         isLeftPromoChannel = true;
         if (promoDialog != null && promoDialog.id < 0) {
             TLRPC.Chat chat = getChat(-promoDialog.id);
