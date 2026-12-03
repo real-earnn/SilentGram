@@ -246,15 +246,6 @@ jobs:
           cp "$AAB" /tmp/SilentGram-release.aab
           ls -lh /tmp/SilentGram-release.aab
 
-      - name: Upload AAB as workflow artifact (fallback)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: SilentGram-v${{ steps.version.outputs.name }}-${{ steps.version.outputs.code }}
-          path: /tmp/SilentGram-release.aab
-          if-no-files-found: warn
-          retention-days: 30
-
       - name: Upload R8 mapping.txt (for stack-trace deobfuscation)
         if: always()
         uses: actions/upload-artifact@v4
@@ -264,26 +255,15 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Create Release (AAB)
+      - name: Upload AAB to Play internal track
         if: github.ref == 'refs/heads/master'
-        uses: softprops/action-gh-release@v2
+        uses: r0adkll/upload-google-play@v1
         with:
-          tag_name: v${{ steps.version.outputs.name }}
-          name: SilentGram v${{ steps.version.outputs.name }} (${{ steps.version.outputs.code }})
-          body: |
-            SilentGram v${{ steps.version.outputs.name }} (version code ${{ steps.version.outputs.code }})
-            - Merged Telegram 13.4.0 (7371) + WebRTC M159 with SilentGram SOCKS5 1:1 & Group Call Relay
-            - Fixed large-file (1GB+) download stall with payload watchdog, connection rotation & smart Download Boost windowing
-            - Added 5-second long-press on Chat Lock to export Download/Network debug log to Downloads/
-            - Ghost Mode with local unread clearing, Confirm Before Call, Video Player Gestures, 30 Accounts & instant scroll-hide bar
-          files: |
-            /tmp/SilentGram-release.aab
-          draft: false
-          prerelease: false
-          overwrite_files: true
-          fail_on_unmatched_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.silentgram.org
+          releaseFiles: /tmp/SilentGram-release.aab
+          track: internal
+          status: completed
 
       # Bump the version for the NEXT build and commit it back. Pushing with
       # GITHUB_TOKEN does not trigger a new workflow run, so no build loop.
@@ -302,13 +282,3 @@ jobs:
           git add version.properties
           git diff --cached --quiet || git commit -m "Bump version to v$NEXT_NAME ($NEXT_CODE) [skip ci]"
           git push origin HEAD:master
-
-      - name: Upload AAB to Play internal track
-        if: github.ref == 'refs/heads/master'
-        uses: r0adkll/upload-google-play@v1
-        with:
-          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: com.silentgram.org
-          releaseFiles: /tmp/SilentGram-release.aab
-          track: internal
-          status: completed
