@@ -1630,7 +1630,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
 
     private void updateSilentBotMenuVisibility() {
         if (silentBotMenuButton != null) {
-            boolean show = currentViewNum == VIEW_PHONE_INPUT && activityMode == MODE_DEFAULT;
+            boolean show = currentViewNum == VIEW_PHONE_INPUT && activityMode == MODE_LOGIN;
             silentBotMenuButton.setVisibility(show ? View.VISIBLE : View.GONE);
         }
     }

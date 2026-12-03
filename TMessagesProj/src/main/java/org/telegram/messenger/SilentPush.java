@@ -102,7 +102,7 @@ public final class SilentPush {
                 continue;
             }
             if (!enabled) {
-                NotificationsController.getInstance(a).removeAllNotifications();
+                NotificationsController.getInstance(a).cleanup();
             }
             if (webPushToken == null) {
                 continue;
