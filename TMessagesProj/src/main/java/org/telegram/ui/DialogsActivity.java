@@ -914,7 +914,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
                 final boolean doNotClip = child == topPanelLayout || child == filterTabsView;
                 if (!doNotClip) {
-                    canvas.clipRect(0, -getY() + getActionBarTop() + getActionBarFullHeight(), getMeasuredWidth(), getMeasuredHeight());
+                    final float headerFactor = (searching || progressToActionMode > 0.01f) ? 1f : silentTopHeaderFactor;
+                    final float clipTop = headerFactor <= 0.01f ? 0f : (-getY() + getActionBarTop() + getActionBarFullHeight()) * headerFactor;
+                    canvas.clipRect(0, clipTop, getMeasuredWidth(), getMeasuredHeight());
                 }
                 if (slideFragmentProgress != 1f) {
                     if (slideFragmentLite) {
@@ -1024,6 +1026,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             }
             rightSlidingDialogContainer.setCurrentTop(top + actionBarHeight);
             float storiesAlpha = 1f;
+            final float headerBgFactor = (searching || progressToActionMode > 0.01f) ? 1f : silentTopHeaderFactor;
+            final int headerBgBottom = (int) ((top + actionBarHeight - dp(2 * searchAnimationProgress)) * headerBgFactor);
             if (whiteActionBar) {
                 if (searchAnimationProgress == 1f) {
                     actionBarSearchPaint.setColor(getThemedColor(Theme.key_windowBackgroundWhite));
@@ -1032,28 +1036,28 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         fragmentSearchField.setTranslationY(scrollYOffset + getSearchFieldAdditionOffset());
                     }
                 }
-                blurBounds.set(0, top, getMeasuredWidth(), top + actionBarHeight - dp(2 * searchAnimationProgress));
-                if (searchAnimationProgress < 0) {
+                blurBounds.set(0, top, getMeasuredWidth(), headerBgBottom);
+                if (searchAnimationProgress < 0 && headerBgFactor > 0.01f) {
                     drawBlurRect(canvas, 0, blurBounds, searchAnimationProgress == 1f ? actionBarSearchPaint : actionBarDefaultPaint, true);
                 }
                 if (searchAnimationProgress > 0 && searchAnimationProgress < 1f) {
                     actionBarSearchPaint.setColor(getThemedColor(Theme.key_windowBackgroundWhite));
                     if (searchIsShowed || !searchWasFullyShowed) {
-                    } else {
-                        blurBounds.set(0, top, getMeasuredWidth(), top + actionBarHeight - dp(2 * searchAnimationProgress));
+                    } else if (headerBgFactor > 0.01f) {
+                        blurBounds.set(0, top, getMeasuredWidth(), headerBgBottom);
                         drawBlurRect(canvas, 0, blurBounds, actionBarSearchPaint, true);
                     }
                     if (fragmentSearchField != null) {
                         fragmentSearchField.setTranslationY(top + actionBarHeight - (actionBar.getHeight() + (filterTabsView != null ? filterTabsView.getMeasuredHeight() : 0)) + getSearchFieldAdditionOffset());
                     }
                 }
-            } else if (!inPreviewMode) {
+            } else if (!inPreviewMode && headerBgFactor > 0.01f) {
                 if (progressToActionMode > 0) {
                     actionBarSearchPaint.setColor(getThemedColor(Theme.key_windowBackgroundWhite));
-                    blurBounds.set(0, Math.max(0, top), getMeasuredWidth(), top + actionBarHeight - dp(2 * searchAnimationProgress));
+                    blurBounds.set(0, Math.max(0, top), getMeasuredWidth(), headerBgBottom);
                     drawBlurRect(canvas, 0, blurBounds, actionBarSearchPaint, true);
-                } else {
-                    blurBounds.set(0, Math.max(0, top), getMeasuredWidth(), top + actionBarHeight - dp(2 * searchAnimationProgress));
+                } else if (headerBgBottom > Math.max(0, top)) {
+                    blurBounds.set(0, Math.max(0, top), getMeasuredWidth(), headerBgBottom);
                     drawBlurRect(canvas, 0, blurBounds, actionBarDefaultPaint, true);
                 }
             }
@@ -1103,7 +1107,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             updateContextViewPosition();
             updateStoriesViewAlpha(storiesAlpha);
             super.dispatchDraw(canvas);
-            drawHeaderShadow(canvas, top + actionBarHeight);
+            if (headerBgFactor > 0.01f) {
+                drawHeaderShadow(canvas, headerBgBottom);
+            }
 
             /*if (fragmentContextView != null && fragmentContextView.isCallStyle()) {
                 canvas.save();
@@ -6701,10 +6707,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
 
         if (topBubblesFadeView != null) {
+            final float headerFactor = (searching || progressToActionMode > 0.01f) ? 1f : silentTopHeaderFactor;
             topBubblesFadeView.setTranslationY(fadeViewT - searchOffset - headerShift);
             final float s = lerp(dp(7), dp(50), Math.min(topPanelsVisibility, filtersTabVisibility));
             topBubblesFadeView.setPosition(s, Math.min(dp(40), topPanelsHeight + filtersTabHeight - s));
-            topBubblesFadeView.setAlpha(Math.max(filtersTabVisibility, topPanelsVisibility));
+            topBubblesFadeView.setAlpha(Math.max(filtersTabVisibility, topPanelsVisibility) * headerFactor);
         }
     }
 
@@ -6960,6 +6967,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             }
         }
         updateContextViewPosition();
+        if (fragmentView != null) {
+            fragmentView.invalidate();
+        }
     }
 
     private void setSilentScrollBarsHidden(boolean hidden) {
@@ -14844,41 +14854,12 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     /**
-     * SilentGram E5: swipe down on the chat list (from the very top) opens
-     * the account switcher. The list keeps its normal touch handling — we
-     * only watch for a long downward pull while already at the top.
+     * SilentGram: disabled legacy E5 pull-down top-right account selector popup.
+     * Account switching is handled by SilentGram's top "My Accounts" strip.
      */
     private void setupSilentAccountSwipe(ViewPage viewPage) {
-        viewPage.listView.setOnTouchListener(new View.OnTouchListener() {
-            private float downY;
-            private boolean pulled;
-
-            @Override
-            public boolean onTouch(View v, MotionEvent event) {
-                switch (event.getAction()) {
-                    case MotionEvent.ACTION_DOWN:
-                        downY = event.getY();
-                        pulled = false;
-                        break;
-                    case MotionEvent.ACTION_MOVE:
-                        if (!pulled && !viewPage.listView.canScrollVertically(-1)) {
-                            float dy = event.getY() - downY;
-                            if (dy > AndroidUtilities.dp(120)) {
-                                pulled = true;
-                            }
-                        }
-                        break;
-                    case MotionEvent.ACTION_UP:
-                    case MotionEvent.ACTION_CANCEL:
-                        if (pulled) {
-                            pulled = false;
-                            openAccountSelector(viewPage.listView);
-                        }
-                        break;
-                }
-                return false;
-            }
-        });
+        // Intentionally disabled: pulling down at the top of the chat list should
+        // never trigger the legacy top-right openAccountSelector popup.
     }
 
     // SilentGram K5: after switchToAccount() the home screen is already
