@@ -199,7 +199,7 @@ public class SilentProxyManager {
     // How many proxies to probe in parallel (10 threads; hundreds of
     // candidates now — the gate connects on the first verified proxy,
     // so the round never blocks connecting).
-    private static final int PROBE_THREADS = 10;
+    private static final int PROBE_THREADS = 4;
     // SilentGram V: native MTProto handshake checks per probe round.
     // Telegram's native layer allows only PROXY_CONNECTIONS_COUNT = 4
     // concurrent proxy checks (FIFO queue, no timeout, no cancel). Our old
@@ -212,11 +212,11 @@ public class SilentProxyManager {
     // (state 3, fallback). 10 covers the whole kept set.
     private static final int NATIVE_CHECK_BUDGET_PER_ROUND = 10;
     // SilentGram K6b: the continuous watcher. While the app is open it
-    // re-probes the fastest candidates every few minutes and switches to
-    // the lowest-ms verified proxy — the hourly fetch alone left the app
-    // stuck on a slow proxy for up to an hour (see class Javadoc).
+    // re-probes the fastest candidates periodically when needed — spaced
+    // at 10 minutes (and skipped while already connected on a healthy
+    // public proxy) so it never steals CPU or stutters animated UI.
     private static final long WATCHER_FIRST_DELAY_MS = 60 * 1000L;
-    private static final long WATCHER_INTERVAL_MS = 3 * 60 * 1000L;
+    private static final long WATCHER_INTERVAL_MS = 10 * 60 * 1000L;
     // Watcher rounds probe only the kept candidates — the fastest 10 by
     // on-device latency (lastCandidates after the fetch round prunes).
     // The cap is only a guard for the first round before any prune ran.
@@ -236,7 +236,7 @@ public class SilentProxyManager {
     // foreground (like the K6b watcher — switching in the background
     // suppresses push notifications).
     private static final long CONNECTING_WATCHDOG_TIMEOUT_MS = 3 * 1000L;
-    private static final long CONNECTING_WATCHDOG_POLL_MS = 500L;
+    private static final long CONNECTING_WATCHDOG_POLL_MS = 1500L;
     // SilentGram U: flapping. A proxy that connects and then drops, over
     // and over, is not useful — remove it from the managed list (see
     // noteFlapCycle / condemnFlappingProxy). A flap cycle is counted
@@ -997,7 +997,17 @@ public class SilentProxyManager {
         // a challenger must beat (unknown -> the round's fastest wins).
         final long activeLatency = currentLatencyMs.get();
         CountDownLatch done = new CountDownLatch(n);
-        ExecutorService pool = Executors.newFixedThreadPool(PROBE_THREADS);
+        ExecutorService pool = Executors.newFixedThreadPool(PROBE_THREADS, r -> {
+            Thread t = new Thread(() -> {
+                try {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                } catch (Throwable ignored) {
+                }
+                r.run();
+            }, "silent-proxy-probe");
+            t.setDaemon(true);
+            return t;
+        });
         // SilentGram V: native handshake checks are budgeted per round (see
         // NATIVE_CHECK_BUDGET_PER_ROUND). Tasks are submitted fastest-first,
         // so the budget lands on the top candidates.
@@ -1280,13 +1290,16 @@ public class SilentProxyManager {
             if (key.equals(activeKey) || !managed.contains(key) || isOwnProxyKey(key)) {
                 continue;
             }
-            SharedConfig.deleteProxy(info);
+            if (SharedConfig.currentProxy != info) {
+                SharedConfig.proxyList.remove(info);
+            }
             managed.remove(key);
             lastCandidates.remove(info);
             changed = true;
             FileLog.d("SilentProxy: K7 removed dead proxy " + key);
         }
         if (changed) {
+            SharedConfig.saveProxyList();
             StringBuilder sb = new StringBuilder();
             for (String k : managed) {
                 if (sb.length() > 0) sb.append(',');
@@ -1373,7 +1386,7 @@ public class SilentProxyManager {
         }
         String activeKey = SharedConfig.currentProxy != null
                 ? proxyKey(SharedConfig.currentProxy) : null;
-        // Save winners that are not saved yet (in-memory candidates).
+        // Save winners that are not saved yet (in-memory candidates), batched to 1 disk save.
         boolean changed = false;
         HashSet<String> savedKeys = new HashSet<>();
         for (SharedConfig.ProxyInfo info : SharedConfig.proxyList) {
@@ -1383,7 +1396,7 @@ public class SilentProxyManager {
             if (!savedKeys.contains(key)) {
                 for (SharedConfig.ProxyInfo info : ranked) {
                     if (proxyKey(info).equals(key)) {
-                        SharedConfig.addProxy(info);
+                        SharedConfig.proxyList.add(0, info);
                         managed.add(key);
                         savedKeys.add(key);
                         changed = true;
@@ -1404,13 +1417,16 @@ public class SilentProxyManager {
             }
         }
         for (SharedConfig.ProxyInfo info : toRemove) {
-            SharedConfig.deleteProxy(info);
+            if (SharedConfig.currentProxy != info) {
+                SharedConfig.proxyList.remove(info);
+            }
             managed.remove(proxyKey(info));
             lastCandidates.remove(info);
             changed = true;
             FileLog.d("SilentProxy: S pruned proxy " + proxyKey(info));
         }
         if (changed) {
+            SharedConfig.saveProxyList();
             StringBuilder sb = new StringBuilder();
             for (String k : managed) {
                 if (sb.length() > 0) sb.append(',');
@@ -1817,6 +1833,10 @@ public class SilentProxyManager {
         }
         watchdogStarted = true;
         new Thread(() -> {
+            try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            } catch (Throwable ignored) {
+            }
             HashMap<String, long[]> tracked = new HashMap<>(); // path -> [size, stallChecks]
             while (true) {
                 try {
@@ -2047,12 +2067,16 @@ public class SilentProxyManager {
         watcherStarted = true;
         new Thread(() -> {
             try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            } catch (Throwable ignored) {
+            }
+            try {
                 Thread.sleep(WATCHER_FIRST_DELAY_MS);
             } catch (InterruptedException ignored) {
                 return;
             }
             while (true) {
-                runWatcherRound();
+                runWatcherRound(false);
                 try {
                     Thread.sleep(WATCHER_INTERVAL_MS);
                 } catch (InterruptedException ignored) {
@@ -2062,8 +2086,13 @@ public class SilentProxyManager {
         }, "silent-proxy-watcher").start();
     }
 
-    /** One watcher round: re-probe the fastest saved candidates (no API fetch) and let the gate switch if a faster verified proxy exists. */
+    /** One watcher round (forced — called from Refresh / stall rescue). */
     private static void runWatcherRound() {
+        runWatcherRound(true);
+    }
+
+    /** One watcher round: re-probe the fastest saved candidates (no API fetch) and let the gate switch if a faster verified proxy exists. */
+    private static void runWatcherRound(boolean force) {
         try {
             if (ForegroundDetector.getInstance().isBackground()) {
                 // App is in the background: do not probe or switch proxies.
@@ -2071,7 +2100,8 @@ public class SilentProxyManager {
                 // think we are online, which suppresses push notifications.
                 return;
             }
-            if (SharedConfig.currentProxy == null) {
+            SharedConfig.ProxyInfo current = SharedConfig.currentProxy;
+            if (current == null) {
                 // Nothing connected yet — the startup fetch owns the
                 // first connect; the watcher only switches while open.
                 return;
@@ -2090,6 +2120,16 @@ public class SilentProxyManager {
             if (isDailyFetchDue()) {
                 refreshAsync();
                 return;
+            }
+            // If this is a routine timer tick (not Refresh/stall) and we are
+            // already Connected on a healthy public proxy (< 600ms), skip
+            // spawning probe threads & native handshakes to keep the UI silky smooth.
+            if (!force && !isOwnProxy(current)) {
+                int connState = ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState();
+                long lat = currentLatencyMs.get();
+                if (connState == ConnectionsManager.ConnectionStateConnected && lat > 0 && lat < 600) {
+                    return;
+                }
             }
             List<SharedConfig.ProxyInfo> trimmed = new ArrayList<>(saved);
             Collections.sort(trimmed, new Comparator<SharedConfig.ProxyInfo>() {
@@ -2414,6 +2454,10 @@ public class SilentProxyManager {
         }
         connectingWatchdogStarted = true;
         new Thread(() -> {
+            try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            } catch (Throwable ignored) {
+            }
             while (true) {
                 try {
                     Thread.sleep(CONNECTING_WATCHDOG_POLL_MS);
@@ -2438,18 +2482,12 @@ public class SilentProxyManager {
             connectingSinceMs = 0;
             return;
         }
-        int account = UserConfig.selectedAccount;
-        // SilentGram W: the stall rescue is NOT gated off pre-login
-        // anymore — a >3s "Connecting" stall during login switches back
-        // to OUR proxy (onConnectingStall only ever switches TO ours,
-        // and the gate can only enable ours pre-login). The pre-login
-        // blind spot (watchdog off + -2 trust-TCP) is what let the
-        // login spinner run forever on a dead public proxy.
-        // (Previously this early-returned here when not activated.)
-        if (!SharedConfig.isProxyEnabled() || SharedConfig.currentProxy == null) {
+        SharedConfig.ProxyInfo current = SharedConfig.currentProxy;
+        if (current == null || !SharedConfig.isProxyEnabled()) {
             connectingSinceMs = 0;
             return;
         }
+        int account = UserConfig.selectedAccount;
         int state = ConnectionsManager.getInstance(account).getConnectionState();
         long now = System.currentTimeMillis();
         String curKey = proxyKey(SharedConfig.currentProxy);

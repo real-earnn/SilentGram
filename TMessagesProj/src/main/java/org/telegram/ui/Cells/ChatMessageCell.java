@@ -16305,7 +16305,8 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         // not a real message; caching it would record a bogus "edited"
         // entry and overwrite the cached original text.
         try {
-            if (messageObject != null && !messageObject.silentTombstone && messageObject.messageText != null && messageObject.messageText.length() > 0) {
+            if (messageObject != null && !messageObject.silentTombstone && messageObject.messageText != null && messageObject.messageText.length() > 0
+                    && org.telegram.messenger.SilentMessageHistory.isPersonalChat(currentAccount, messageObject.getDialogId())) {
                 String sender = "";
                 // SilentGram Batch Q: also remember WHO sent it, so a
                 // deleted tombstone can later show the author name +

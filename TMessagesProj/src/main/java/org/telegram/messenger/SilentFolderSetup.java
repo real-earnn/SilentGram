@@ -26,6 +26,7 @@ public class SilentFolderSetup {
 
     private static final String PREFS = "silentgram";
     private static final String KEY_ASKED = "folders_asked";
+    private static volatile boolean askedDone;
 
     private static final String[] NAMES = {"Bots", "Users", "Groups", "Channels"};
     private static final int[] FLAGS = {
@@ -43,11 +44,12 @@ public class SilentFolderSetup {
      * first time. Must be called on the UI thread with a live Activity.
      */
     public static void maybeShow(Activity activity, int account) {
-        if (activity == null || activity.isFinishing()) {
+        if (askedDone || activity == null || activity.isFinishing()) {
             return;
         }
         SharedPreferences prefs = activity.getSharedPreferences(PREFS, Activity.MODE_PRIVATE);
         if (prefs.getBoolean(KEY_ASKED, false)) {
+            askedDone = true;
             return;
         }
         MessagesController messagesController = AccountInstance.getInstance(account).getMessagesController();
@@ -57,10 +59,12 @@ public class SilentFolderSetup {
         // If the account already has folders (beyond the default "All Chats"),
         // skip the popup entirely.
         if (hasCustomFolders(messagesController)) {
+            askedDone = true;
             prefs.edit().putBoolean(KEY_ASKED, true).apply();
             return;
         }
         // Only ask once, even if the user cancels.
+        askedDone = true;
         prefs.edit().putBoolean(KEY_ASKED, true).apply();
 
         StringBuilder message = new StringBuilder();

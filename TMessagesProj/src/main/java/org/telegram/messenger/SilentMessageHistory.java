@@ -64,15 +64,80 @@ public class SilentMessageHistory {
             return size() > MAX_CACHE;
         }
     };
+    private static final String HISTORY_PREFS_NAME = "silentgram_msg_history";
+    private static final String LEGACY_PREFS_NAME = "silentgram";
+    private static final String MIGRATED_KEY = "migrated_v2";
+
     private static volatile boolean cacheLoaded = false;
+    private static volatile boolean cacheLoadStarted = false;
     private static volatile boolean saveCacheScheduled = false;
     private static final java.util.concurrent.ConcurrentHashMap<Long, List<Entry>> historyCache = new java.util.concurrent.ConcurrentHashMap<>();
 
     private static android.content.SharedPreferences prefs() {
-        return ApplicationLoader.applicationContext.getSharedPreferences("silentgram", android.content.Context.MODE_PRIVATE);
+        return ApplicationLoader.applicationContext.getSharedPreferences(HISTORY_PREFS_NAME, android.content.Context.MODE_PRIVATE);
+    }
+
+    /**
+     * Pre-warm cache and migrate legacy msg_cache / msg_history_* entries out of the
+     * shared "silentgram" prefs file on a background queue so silentgram.xml stays tiny
+     * (<2KB) and the UI thread never parses 1,000 JSON entries or blocks on disk I/O.
+     */
+    public static void preloadAsync() {
+        if (cacheLoadStarted) {
+            return;
+        }
+        cacheLoadStarted = true;
+        Utilities.globalQueue.postRunnable(() -> {
+            migrateLegacyPrefsIfNeeded();
+            loadCacheSync();
+        });
+    }
+
+    private static void migrateLegacyPrefsIfNeeded() {
+        try {
+            android.content.SharedPreferences newPrefs = prefs();
+            if (newPrefs.getBoolean(MIGRATED_KEY, false)) {
+                return;
+            }
+            android.content.SharedPreferences legacy = ApplicationLoader.applicationContext
+                    .getSharedPreferences(LEGACY_PREFS_NAME, android.content.Context.MODE_PRIVATE);
+            Map<String, ?> all = legacy.getAll();
+            android.content.SharedPreferences.Editor newEd = newPrefs.edit();
+            android.content.SharedPreferences.Editor oldEd = legacy.edit();
+            boolean removedAny = false;
+            if (all != null) {
+                for (Map.Entry<String, ?> e : all.entrySet()) {
+                    String k = e.getKey();
+                    if ("msg_cache".equals(k) || k.startsWith("msg_history_")) {
+                        if (e.getValue() instanceof String && !newPrefs.contains(k)) {
+                            newEd.putString(k, (String) e.getValue());
+                        }
+                        oldEd.remove(k);
+                        removedAny = true;
+                    }
+                }
+            }
+            newEd.putBoolean(MIGRATED_KEY, true).apply();
+            if (removedAny) {
+                oldEd.apply();
+            }
+        } catch (Throwable ignore) {
+        }
     }
 
     private static void loadCache() {
+        if (cacheLoaded) {
+            return;
+        }
+        // Never parse a 1,000-entry JSON blob synchronously on the Android main UI thread!
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            preloadAsync();
+            return;
+        }
+        loadCacheSync();
+    }
+
+    private static void loadCacheSync() {
         if (cacheLoaded) {
             return;
         }
@@ -89,8 +154,10 @@ public class SilentMessageHistory {
                     synchronized (cache) {
                         while (keys.hasNext()) {
                             String key = keys.next();
-                            JSONObject v = obj.getJSONObject(key);
-                            cache.put(key, new String[]{v.optString("t"), v.optString("s"), String.valueOf(v.optLong("time")), String.valueOf(v.optLong("sid"))});
+                            if (!cache.containsKey(key)) {
+                                JSONObject v = obj.getJSONObject(key);
+                                cache.put(key, new String[]{v.optString("t"), v.optString("s"), String.valueOf(v.optLong("time")), String.valueOf(v.optLong("sid"))});
+                            }
                         }
                     }
                 }
@@ -108,23 +175,27 @@ public class SilentMessageHistory {
         Utilities.globalQueue.postRunnable(() -> {
             saveCacheScheduled = false;
             saveCacheNow();
-        }, 2000);
+        }, 5000);
     }
 
     private static void saveCacheNow() {
         try {
-            JSONObject obj = new JSONObject();
+            // Take a fast snapshot under the lock (<0.1ms) and release immediately
+            // so ChatMessageCell on the UI thread NEVER blocks while JSON serializes.
+            ArrayList<Map.Entry<String, String[]>> snapshot;
             synchronized (cache) {
-                for (Map.Entry<String, String[]> e : cache.entrySet()) {
-                    JSONObject v = new JSONObject();
-                    v.put("t", e.getValue()[0]);
-                    v.put("s", e.getValue()[1]);
-                    v.put("time", Long.parseLong(e.getValue()[2]));
-                    // SilentGram Batch Q: sender id as the 4th element.
-                    // Length-guarded for any 3-element entry that predates it.
-                    v.put("sid", e.getValue().length > 3 ? Long.parseLong(e.getValue()[3]) : 0);
-                    obj.put(e.getKey(), v);
-                }
+                snapshot = new ArrayList<>(cache.entrySet());
+            }
+            JSONObject obj = new JSONObject();
+            for (int i = 0; i < snapshot.size(); i++) {
+                Map.Entry<String, String[]> e = snapshot.get(i);
+                String[] vals = e.getValue();
+                JSONObject v = new JSONObject();
+                v.put("t", vals[0]);
+                v.put("s", vals[1]);
+                v.put("time", Long.parseLong(vals[2]));
+                v.put("sid", vals.length > 3 ? Long.parseLong(vals[3]) : 0);
+                obj.put(e.getKey(), v);
             }
             prefs().edit().putString("msg_cache", obj.toString()).apply();
         } catch (Exception e) {

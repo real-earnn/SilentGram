@@ -1201,7 +1201,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         tabsView.setClickable(factor > 0.5f);
         tabsView.setEnabled(factor > 0.5f);
         tabsView.setAlpha(factor);
-        tabsView.setVisibility(factor > 0 ? View.VISIBLE : View.GONE);
+        int desiredVis = factor > 0.01f ? View.VISIBLE : View.INVISIBLE;
+        if (tabsView.getVisibility() != desiredVis) {
+            tabsView.setVisibility(desiredVis);
+        }
     }
 
     @Override

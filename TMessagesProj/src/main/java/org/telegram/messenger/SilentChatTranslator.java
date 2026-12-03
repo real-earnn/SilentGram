@@ -45,7 +45,8 @@ public class SilentChatTranslator {
         LinkedHashMap<Integer, String> msgs = new LinkedHashMap<>();
     }
 
-    private static final Map<Long, ChatState> cache = new HashMap<>();
+    private static final ChatState NOT_TRANSLATING = new ChatState();
+    private static final java.util.concurrent.ConcurrentHashMap<Long, ChatState> cache = new java.util.concurrent.ConcurrentHashMap<>();
     // "dialogId:msgId" of translations currently in flight (dedupe).
     private static final Set<String> pending = new HashSet<>();
 
@@ -53,53 +54,73 @@ public class SilentChatTranslator {
         return ApplicationLoader.applicationContext.getSharedPreferences("silentgram", android.content.Context.MODE_PRIVATE);
     }
 
-    private static synchronized ChatState state(long dialogId) {
+    private static ChatState state(long dialogId) {
         ChatState s = cache.get(dialogId);
         if (s != null) {
             return s;
         }
-        s = new ChatState();
-        try {
-            JSONObject obj = new JSONObject(prefs().getString(KEY_PREFIX + dialogId, "{}"));
-            s.lang = obj.optString("lang", null);
-            if (s.lang != null && s.lang.isEmpty()) {
-                s.lang = null;
+        synchronized (SilentChatTranslator.class) {
+            s = cache.get(dialogId);
+            if (s != null) {
+                return s;
             }
-            JSONObject msgs = obj.optJSONObject("msgs");
-            if (msgs != null) {
-                Iterator<String> keys = msgs.keys();
-                while (keys.hasNext()) {
-                    String k = keys.next();
-                    try {
-                        s.msgs.put(Integer.parseInt(k), msgs.optString(k));
-                    } catch (Exception e) {
-                        // Skip malformed entries.
+            String raw = prefs().getString(KEY_PREFIX + dialogId, null);
+            if (raw == null || raw.length() <= 2) {
+                cache.put(dialogId, NOT_TRANSLATING);
+                return NOT_TRANSLATING;
+            }
+            s = new ChatState();
+            try {
+                JSONObject obj = new JSONObject(raw);
+                s.lang = obj.optString("lang", null);
+                if (s.lang != null && s.lang.isEmpty()) {
+                    s.lang = null;
+                }
+                JSONObject msgs = obj.optJSONObject("msgs");
+                if (msgs != null) {
+                    Iterator<String> keys = msgs.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        try {
+                            s.msgs.put(Integer.parseInt(k), msgs.optString(k));
+                        } catch (Exception e) {
+                            // Skip malformed entries.
+                        }
                     }
                 }
+            } catch (Exception e) {
+                // Start fresh on corrupt data.
             }
-        } catch (Exception e) {
-            // Start fresh on corrupt data.
+            ChatState toStore = (s.lang == null && s.msgs.isEmpty()) ? NOT_TRANSLATING : s;
+            cache.put(dialogId, toStore);
+            return toStore;
         }
-        cache.put(dialogId, s);
-        return s;
     }
 
     private static synchronized void save(long dialogId) {
         try {
             ChatState s = cache.get(dialogId);
-            if (s == null) {
+            if (s == null || s == NOT_TRANSLATING) {
                 return;
             }
-            JSONObject obj = new JSONObject();
-            if (s.lang != null) {
-                obj.put("lang", s.lang);
-            }
-            JSONObject msgs = new JSONObject();
-            for (Map.Entry<Integer, String> e : s.msgs.entrySet()) {
-                msgs.put(String.valueOf(e.getKey()), e.getValue());
-            }
-            obj.put("msgs", msgs);
-            prefs().edit().putString(KEY_PREFIX + dialogId, obj.toString()).apply();
+            final String langCopy = s.lang;
+            final ArrayList<Map.Entry<Integer, String>> entriesCopy = new ArrayList<>(s.msgs.entrySet());
+            Utilities.globalQueue.postRunnable(() -> {
+                try {
+                    JSONObject obj = new JSONObject();
+                    if (langCopy != null) {
+                        obj.put("lang", langCopy);
+                    }
+                    JSONObject msgs = new JSONObject();
+                    for (int i = 0; i < entriesCopy.size(); i++) {
+                        Map.Entry<Integer, String> e = entriesCopy.get(i);
+                        msgs.put(String.valueOf(e.getKey()), e.getValue());
+                    }
+                    obj.put("msgs", msgs);
+                    prefs().edit().putString(KEY_PREFIX + dialogId, obj.toString()).apply();
+                } catch (Exception ignored) {
+                }
+            });
         } catch (Exception e) {
             // Never crash on a save failure.
         }
@@ -120,6 +141,10 @@ public class SilentChatTranslator {
             return;
         }
         ChatState s = state(dialogId);
+        if (s == NOT_TRANSLATING) {
+            s = new ChatState();
+            cache.put(dialogId, s);
+        }
         // A new language invalidates translations stored for the old one.
         if (s.lang != null && !s.lang.equals(lang)) {
             s.msgs.clear();
@@ -130,7 +155,7 @@ public class SilentChatTranslator {
 
     /** Turn translation off and forget this chat's stored translations. */
     public static synchronized void disable(long dialogId) {
-        cache.remove(dialogId);
+        cache.put(dialogId, NOT_TRANSLATING);
         prefs().edit().remove(KEY_PREFIX + dialogId).apply();
     }
 
@@ -148,6 +173,10 @@ public class SilentChatTranslator {
             return;
         }
         ChatState s = state(dialogId);
+        if (s == NOT_TRANSLATING) {
+            s = new ChatState();
+            cache.put(dialogId, s);
+        }
         s.msgs.put(msgId, text);
         while (s.msgs.size() > MAX_STORED_PER_CHAT) {
             Integer first = s.msgs.keySet().iterator().next();

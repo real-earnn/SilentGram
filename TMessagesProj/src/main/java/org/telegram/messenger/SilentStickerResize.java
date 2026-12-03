@@ -50,15 +50,24 @@ public class SilentStickerResize {
                 .getSharedPreferences("silentgram", Context.MODE_PRIVATE);
     }
 
+    private static final float[] cachedScales = new float[UserConfig.MAX_ACCOUNT_COUNT];
+    static {
+        java.util.Arrays.fill(cachedScales, -1f);
+    }
+
     /** Stored scale for this account (1.0 = normal), clamped to the 1–10 range.
      * Older builds stored up to 4.0x (level 20) — that clamps down to 2.0x here,
      * so a sticker saved huge before can never exceed the new max. */
     public static float getScale(int account) {
-        float scale = prefs().getFloat(key(account), 1.0f);
-        if (scale <= 0) {
-            return 1.0f;
+        if (account >= 0 && account < cachedScales.length && cachedScales[account] > 0f) {
+            return cachedScales[account];
         }
-        return Math.max(0.2f, Math.min(MAX_SCALE, scale));
+        float scale = prefs().getFloat(key(account), 1.0f);
+        float clamped = scale <= 0 ? 1.0f : Math.max(0.2f, Math.min(MAX_SCALE, scale));
+        if (account >= 0 && account < cachedScales.length) {
+            cachedScales[account] = clamped;
+        }
+        return clamped;
     }
 
     /** Current level for this account (5 = normal). */
@@ -68,7 +77,11 @@ public class SilentStickerResize {
     }
 
     public static void setLevel(int account, int level) {
-        prefs().edit().putFloat(key(account), scaleForLevel(level)).apply();
+        float scale = scaleForLevel(level);
+        if (account >= 0 && account < cachedScales.length) {
+            cachedScales[account] = scale;
+        }
+        prefs().edit().putFloat(key(account), scale).apply();
     }
 
     /** Max rendered sticker width: the chat width minus dp(16) on each side,

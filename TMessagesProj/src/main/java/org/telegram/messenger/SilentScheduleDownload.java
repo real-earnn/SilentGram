@@ -155,31 +155,53 @@ public class SilentScheduleDownload {
     }
 
     /** Start every scheduled download whose time has passed. Called from the receiver and on app start. */
+    /** Check for any due scheduled downloads off the UI thread. */
     public static void triggerDueDownloads(Context context) {
-        try {
-            SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-            JSONArray list = new JSONArray(prefs.getString(KEY_LIST, "[]"));
-            JSONArray remaining = new JSONArray();
-            long now = System.currentTimeMillis();
-            boolean changed = false;
-            for (int i = 0; i < list.length(); i++) {
-                JSONObject item = list.optJSONObject(i);
-                if (item == null) {
-                    continue;
-                }
-                if (item.optLong("when", 0) <= now) {
-                    changed = true;
-                    startDownload(context, item);
-                } else {
-                    remaining.put(item);
-                }
-            }
-            if (changed) {
-                prefs.edit().putString(KEY_LIST, remaining.toString()).apply();
-            }
-        } catch (Throwable e) {
-            FileLog.e(e);
+        if (context == null) {
+            return;
         }
+        final Context appCtx = context.getApplicationContext();
+        Utilities.globalQueue.postRunnable(() -> {
+            try {
+                SharedPreferences prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                String raw = prefs.getString(KEY_LIST, null);
+                if (raw == null || raw.length() <= 2) {
+                    return;
+                }
+                JSONArray list = new JSONArray(raw);
+                if (list.length() == 0) {
+                    return;
+                }
+                JSONArray remaining = new JSONArray();
+                long now = System.currentTimeMillis();
+                boolean changed = false;
+                ArrayList<JSONObject> due = new ArrayList<>();
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject item = list.optJSONObject(i);
+                    if (item == null) {
+                        continue;
+                    }
+                    if (item.optLong("when", 0) <= now) {
+                        changed = true;
+                        due.add(item);
+                    } else {
+                        remaining.put(item);
+                    }
+                }
+                if (changed) {
+                    prefs.edit().putString(KEY_LIST, remaining.toString()).apply();
+                }
+                if (!due.isEmpty()) {
+                    AndroidUtilities.runOnUIThread(() -> {
+                        for (int i = 0; i < due.size(); i++) {
+                            startDownload(appCtx, due.get(i));
+                        }
+                    });
+                }
+            } catch (Throwable e) {
+                FileLog.e(e);
+            }
+        });
     }
 
     /** Trigger one scheduled download now. */

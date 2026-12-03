@@ -6943,8 +6943,16 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         filterTabsView.setAlpha(effectiveAlpha);
         filterTabsView.setScaleX(baseScale * scrollScaleX);
         filterTabsView.setScaleY(baseScale * scrollScaleY);
-        filterTabsView.setVisibility(effectiveAlpha > 0.01f ? View.VISIBLE : View.GONE);
-        updateContextViewPosition();
+        // Use INVISIBLE (never GONE) when hidden by scroll so toggling never triggers a
+        // full root requestLayout() pass mid-scroll! Only use GONE if upstream hides tabs.
+        int desiredVis = baseFactor <= 0.01f ? View.GONE : (effectiveAlpha > 0.01f ? View.VISIBLE : View.INVISIBLE);
+        if (filterTabsView.getVisibility() != desiredVis) {
+            filterTabsView.setVisibility(desiredVis);
+        }
+        if (Math.abs(baseFactor - silentLastBaseFilterFactor) > 0.001f) {
+            silentLastBaseFilterFactor = baseFactor;
+            updateContextViewPosition();
+        }
     }
 
     private android.content.SharedPreferences silentPrefs() {
@@ -7306,24 +7314,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     public void onResume() {
         super.onResume();
         listViewTick();
-        // SilentGram (chat lock): a chat locked/unlocked while another
-        // screen was on top (ChatActivity menu, Chat Lock activity) must
-        // vanish from / return to the lists. Rebuild only when the locked
-        // set actually changed, so returning from an ordinary chat costs
-        // nothing.
-        java.util.Set<Long> lockedChats = org.telegram.messenger.SilentChatLock.getLockedChats();
-        if (silentLastKnownLockedChats == null) {
-            silentLastKnownLockedChats = lockedChats;
-        } else if (!silentLastKnownLockedChats.equals(lockedChats)) {
-            silentLastKnownLockedChats = lockedChats;
-            if (viewPages != null) {
-                for (int a = 0; a < viewPages.length; a++) {
-                    if (viewPages[a].dialogsAdapter != null) {
-                        viewPages[a].dialogsAdapter.notifyDataSetChanged();
-                    }
-                }
-            }
-        }
+        // SilentGram (chat lock): track locked chats; upstream refreshes adapters below in onResume().
+        silentLastKnownLockedChats = org.telegram.messenger.SilentChatLock.getLockedChats();
         // SilentGram: first-login folder setup — offer the 4 folders once.
         if (!onlySelect && folderId == 0 && communityId == 0 && getParentActivity() != null) {
             AndroidUtilities.runOnUIThread(() -> {
@@ -7565,10 +7557,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     public void onPause() {
         super.onPause();
         endListViews();
-        // SilentGram: persist the current folder tab (item 18) only once initial
-        // cold-launch restore has completed so a quick pause never overwrites it with 0.
+        // SilentGram: persist the current folder tab (item 18) asynchronously so onPause()
+        // NEVER blocks the main UI thread on a synchronous SharedPreferences commit/fsync.
         if (silentLastFolderRestored) {
-            silentSaveLastFolder(silentCurrentFilterId(), true);
+            silentSaveLastFolder(silentCurrentFilterId(), false);
         }
         if (silentScrollBarsHidden) {
             setSilentScrollBarsHidden(false);

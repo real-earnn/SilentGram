@@ -123,9 +123,18 @@ public class SilentAdsManager {
     private SilentAdsManager() {
     }
 
-    /** Initialize the Mobile Ads SDK once, on the main thread. Safe to call repeatedly. */
+    /** True if the active account is Telegram Premium (no ads are ever shown). */
+    private static boolean isCurrentUserPremium() {
+        try {
+            return UserConfig.getInstance(UserConfig.selectedAccount).isPremium();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** Initialize the Mobile Ads SDK lazily on demand (skipped for Premium users). */
     public void initialize(Context context) {
-        if (initStarted || context == null) {
+        if (initStarted || context == null || isCurrentUserPremium()) {
             return;
         }
         initStarted = true;
@@ -156,6 +165,9 @@ public class SilentAdsManager {
      * the returned ad and must destroy() it when done with it.
      */
     public synchronized NativeAd takeAd() {
+        if (isCurrentUserPremium()) {
+            return null;
+        }
         NativeAd ad = null;
         if (!pool.isEmpty()) {
             ad = pool.remove(pool.size() - 1);
@@ -173,8 +185,15 @@ public class SilentAdsManager {
     private boolean refillScheduled;
 
     /** Start a background refill when the pool is low and no load is running.
-     *  Deferred by 450ms so AdLoader creation never stalls a channel-open animation. */
+     *  Deferred by 1200ms so AdLoader/WebView creation never stalls a channel-open animation. */
     public synchronized void ensureLoaded() {
+        if (isCurrentUserPremium()) {
+            return;
+        }
+        if (!initStarted && ApplicationLoader.applicationContext != null) {
+            AndroidUtilities.runOnUIThread(() -> initialize(ApplicationLoader.applicationContext), 1200);
+            return;
+        }
         if (!initialized || loadInFlight || refillScheduled || pool.size() >= 2) {
             return;
         }
@@ -183,12 +202,12 @@ public class SilentAdsManager {
             return;
         }
         refillScheduled = true;
-        AndroidUtilities.runOnUIThread(this::executeEnsureLoaded, 450);
+        AndroidUtilities.runOnUIThread(this::executeEnsureLoaded, 1200);
     }
 
     private synchronized void executeEnsureLoaded() {
         refillScheduled = false;
-        if (!initialized || loadInFlight || pool.size() >= 2) {
+        if (isCurrentUserPremium() || !initialized || loadInFlight || pool.size() >= 2) {
             return;
         }
         if (lastLoadFailedAtMs > 0 && System.currentTimeMillis() - lastLoadFailedAtMs < 30000) {
