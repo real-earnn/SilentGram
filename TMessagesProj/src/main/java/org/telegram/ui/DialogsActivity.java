@@ -1644,7 +1644,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
     private void updateStoriesViewAlpha(float alpha) {
         final float factorSearch = Utilities.clamp(searchAnimationProgress * 2, 1f, 0f);
-        dialogStoriesCell.setAlpha((1f - progressToActionMode) * alpha * progressToDialogStoriesCell * (1f - factorSearch));
+        final float headerFactor = (searching || progressToActionMode > 0.01f) ? 1f : silentTopHeaderFactor;
+        final float headerHideY = -(ActionBar.getCurrentActionBarHeight() + AndroidUtilities.statusBarHeight) * (1f - headerFactor);
+        dialogStoriesCell.setAlpha((1f - progressToActionMode) * alpha * progressToDialogStoriesCell * (1f - factorSearch) * headerFactor);
         float containersAlpha;
 
         if (hasStories || animateToHasStories) {
@@ -1655,11 +1657,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             float pHalf = Utilities.clamp(p / 0.5f, 1f, 0f);
             dialogStoriesCell.setClipTop(0);
             if (!hasStories && animateToHasStories) {
-                dialogStoriesCell.setTranslationY(-dp(DialogStoriesCell.HEIGHT_IN_DP) - dp(8));
+                dialogStoriesCell.setTranslationY(-dp(DialogStoriesCell.HEIGHT_IN_DP) - dp(8) + headerHideY);
                 dialogStoriesCell.setProgressToCollapse(1f);
                 containersAlpha = 1f - progressToDialogStoriesCell;
             } else {
-                dialogStoriesCell.setTranslationY(Math.max(scrollYOffset, -getMaxScrollYOffsetWithoutSearch()) + storiesYOffset + storiesOverscroll / 2f - dp(8));
+                dialogStoriesCell.setTranslationY(Math.max(scrollYOffset, -getMaxScrollYOffsetWithoutSearch()) + storiesYOffset + storiesOverscroll / 2f - dp(8) + headerHideY);
                 dialogStoriesCell.setProgressToCollapse(p, !rightSlidingDialogContainer.hasFragment());
                 if (!animateToHasStories) {
                     containersAlpha = 1f - progressToDialogStoriesCell;
@@ -1667,16 +1669,16 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     containersAlpha = (1f - pHalf);
                 }
             }
-            actionBar.setTranslationY(0);
+            actionBar.setTranslationY(headerHideY);
         } else {
             if (hasOnlySlefStories) {
-                dialogStoriesCell.setTranslationY(-dp(DialogStoriesCell.HEIGHT_IN_DP) + Math.max(scrollYOffset, -getMaxScrollYOffsetWithoutSearch()) - dp(8));
+                dialogStoriesCell.setTranslationY(-dp(DialogStoriesCell.HEIGHT_IN_DP) + Math.max(scrollYOffset, -getMaxScrollYOffsetWithoutSearch()) - dp(8) + headerHideY);
                 dialogStoriesCell.setProgressToCollapse(1f);
                 dialogStoriesCell.setClipTop((int) (AndroidUtilities.statusBarHeight - dialogStoriesCell.getY()));
             }
             containersAlpha = 1f - progressToDialogStoriesCell;
 
-            actionBar.setTranslationY(0);
+            actionBar.setTranslationY(headerHideY);
         }
         containersAlpha *= (1f - factorSearch);
         if (containersAlpha != 1f) {
@@ -4365,7 +4367,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         if (firstView != null) {
                             firstView.invalidate();
                         }
-                        if (viewPage.archivePullViewState == ARCHIVE_ITEM_STATE_SHOWED && usedDy == 0 && dy < 0 && isDragging && !rightSlidingDialogContainer.hasFragment() && hasStories && progressToActionMode == 0) {
+                        if (viewPage.archivePullViewState == ARCHIVE_ITEM_STATE_SHOWED && usedDy == 0 && dy < 0 && isDragging && !rightSlidingDialogContainer.hasFragment() && hasStories && progressToActionMode == 0 && (dialogStoriesCell == null || !dialogStoriesCell.isSilentAccountsMode())) {
                             float newOverScroll = storiesOverscroll - dy * AndroidUtilities.lerp( 0.2f, 0.5f, dialogStoriesCell.overscrollProgress());
                             setStoriesOvercroll(viewPage, newOverScroll);
                         }
@@ -4373,7 +4375,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     }
 
                     int scrolled = super.scrollVerticallyBy(measuredDy, recycler, state);
-                    if (scrolled == 0 && dy < 0 && isDragging && !rightSlidingDialogContainer.hasFragment() && hasStories && progressToActionMode == 0) {
+                    if (scrolled == 0 && dy < 0 && isDragging && !rightSlidingDialogContainer.hasFragment() && hasStories && progressToActionMode == 0 && (dialogStoriesCell == null || !dialogStoriesCell.isSilentAccountsMode())) {
                         float newOverScroll = storiesOverscroll - dy * dialogStoriesCell.getOverScrollCoef();
                         setStoriesOvercroll(viewPage, newOverScroll);
                     }
@@ -4530,6 +4532,12 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         if (silentScrollBarsHidden) {
                             setSilentScrollBarsHidden(false);
                         }
+                        boolean atVeryTop = !recyclerView.canScrollVertically(-1);
+                        if (atVeryTop || !silentLastScrollDown) {
+                            if (silentTopHeaderHidden) {
+                                setSilentTopHeaderHidden(false);
+                            }
+                        }
                         if (waitingForScrollFinished) {
                             waitingForScrollFinished = false;
                             if (updatePullAfterScroll) {
@@ -4547,9 +4555,15 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 public void onScrolled(RecyclerView recyclerView, int dx, int dy) {
                     if (wasManualScroll && dy != 0 && !searching && (actionBar == null || !actionBar.isActionModeShowed())) {
                         AndroidUtilities.cancelRunOnUIThread(silentScrollBarsRestoreRunnable);
+                        silentLastScrollDown = dy > 0;
                         silentScrollAccumDy += Math.abs(dy);
-                        if (!silentScrollBarsHidden && silentScrollAccumDy > dp(44)) {
-                            setSilentScrollBarsHidden(true);
+                        if (silentScrollAccumDy > dp(36)) {
+                            if (!silentScrollBarsHidden) {
+                                setSilentScrollBarsHidden(true);
+                            }
+                            if (!silentTopHeaderHidden) {
+                                setSilentTopHeaderHidden(true);
+                            }
                         }
                     }
                     if (contentView != null) {
@@ -6669,8 +6683,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         float topPanelsVisibility = 0;
         float fadeViewT = totalOffset;
 
+        final float headerShift = (searching || progressToActionMode > 0.01f) ? 0f : ActionBar.getCurrentActionBarHeight() * (1f - silentTopHeaderFactor);
         if (filterTabsView != null) {
-            filterTabsView.setTranslationY(totalOffset - searchOffset - dp(36) * (1f - silentScrollBarsFactor));
+            filterTabsView.setTranslationY(totalOffset - searchOffset - headerShift - dp(36) * (1f - silentScrollBarsFactor));
             filtersTabVisibility = filterTabsView.getAlpha();
             filtersTabHeight = (dp(36 + 7) + filterTabsView.getUnreadOnlyBannerHeight()) * filtersTabVisibility;
             totalOffset += filtersTabHeight;
@@ -6678,7 +6693,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
         if (topPanelLayout != null) {
             topPanelLayout.setTranslationY(lerp(
-                totalOffset - searchOffset,
+                totalOffset - searchOffset - headerShift,
                 -dp(3) - (searchTabsView == null ? dp(44) : 0),
                 animatorSearchVisible.getFloatValue()));
             topPanelsVisibility = topPanelLayout.getMetadata().getTotalVisibility();
@@ -6686,7 +6701,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
 
         if (topBubblesFadeView != null) {
-            topBubblesFadeView.setTranslationY(fadeViewT - searchOffset);
+            topBubblesFadeView.setTranslationY(fadeViewT - searchOffset - headerShift);
             final float s = lerp(dp(7), dp(50), Math.min(topPanelsVisibility, filtersTabVisibility));
             topBubblesFadeView.setPosition(s, Math.min(dp(40), topPanelsHeight + filtersTabHeight - s));
             topBubblesFadeView.setAlpha(Math.max(filtersTabVisibility, topPanelsVisibility));
@@ -6888,15 +6903,64 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private int silentLastSavedFolderId = Integer.MIN_VALUE;
     private java.util.Set<Long> silentLastKnownLockedChats;
 
-    // SilentGram: immersive scroll auto-hide for top folder tabs & bottom main tabs.
-    // Smoothly squeezes both bars inward toward center while scrolling up or down,
-    // then glides them back in automatically ~2.5s after scrolling stops.
+    // SilentGram: immersive scroll auto-hide for top folder tabs, bottom main tabs,
+    // and top header (SilentGram title + accounts + search + 3-dot).
     private boolean silentScrollBarsHidden;
     private float silentScrollBarsFactor = 1f;
     private float silentLastBaseFilterFactor = -1f;
     private int silentScrollAccumDy;
+    private boolean silentLastScrollDown;
+    private boolean silentTopHeaderHidden;
+    private float silentTopHeaderFactor = 1f;
     private ValueAnimator silentScrollBarsAnimator;
+    private ValueAnimator silentTopHeaderAnimator;
     private final Runnable silentScrollBarsRestoreRunnable = () -> setSilentScrollBarsHidden(false);
+
+    private void setSilentTopHeaderHidden(boolean hidden) {
+        if (onlySelect || folderId != 0 || communityId != 0 || initialDialogsType != DIALOGS_TYPE_DEFAULT) {
+            hidden = false;
+        }
+        if (searching || (actionBar != null && actionBar.isActionModeShowed())) {
+            hidden = false;
+        }
+        if (silentTopHeaderHidden == hidden) {
+            return;
+        }
+        silentTopHeaderHidden = hidden;
+        if (silentTopHeaderAnimator != null) {
+            silentTopHeaderAnimator.cancel();
+        }
+        final float target = hidden ? 0f : 1f;
+        silentTopHeaderAnimator = ValueAnimator.ofFloat(silentTopHeaderFactor, target);
+        silentTopHeaderAnimator.setDuration(hidden ? 210 : 230);
+        silentTopHeaderAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
+        silentTopHeaderAnimator.addUpdateListener(anim -> {
+            silentTopHeaderFactor = (float) anim.getAnimatedValue();
+            applySilentTopHeaderState();
+        });
+        silentTopHeaderAnimator.start();
+    }
+
+    private void applySilentTopHeaderState() {
+        final float factor = (searching || (actionBar != null && actionBar.isActionModeShowed())) ? 1f : silentTopHeaderFactor;
+        final float hideY = -(ActionBar.getCurrentActionBarHeight() + AndroidUtilities.statusBarHeight) * (1f - factor);
+        if (actionBar != null) {
+            actionBar.setTranslationY(hideY);
+            actionBar.setAlpha(factor);
+            int vis = factor > 0.01f ? View.VISIBLE : View.INVISIBLE;
+            if (actionBar.getVisibility() != vis) {
+                actionBar.setVisibility(vis);
+            }
+        }
+        if (dialogStoriesCell != null) {
+            updateStoriesViewAlpha(1f);
+            int vis = factor > 0.01f ? View.VISIBLE : View.INVISIBLE;
+            if (dialogStoriesCell.getVisibility() != vis && (hasStories || animateToHasStories)) {
+                dialogStoriesCell.setVisibility(vis);
+            }
+        }
+        updateContextViewPosition();
+    }
 
     private void setSilentScrollBarsHidden(boolean hidden) {
         if (onlySelect || folderId != 0 || communityId != 0 || initialDialogsType != DIALOGS_TYPE_DEFAULT) {
@@ -7567,6 +7631,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
         if (silentScrollBarsHidden) {
             setSilentScrollBarsHidden(false);
+        }
+        if (silentTopHeaderHidden) {
+            setSilentTopHeaderHidden(false);
         }
         if (statusDrawable != null) {
             statusDrawable.detach();
@@ -14435,6 +14502,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private void checkUi_mainTabsVisible() {
         if (searching && silentScrollBarsHidden) {
             setSilentScrollBarsHidden(false);
+        }
+        if (searching && silentTopHeaderHidden) {
+            setSilentTopHeaderHidden(false);
         }
         final boolean mainTabsVisible = !searching && !silentScrollBarsHidden && (blurredView == null || blurredView.getBackground() == null || blurredView.getAlpha() < 0.01f || blurredView.getVisibility() == View.GONE);
         if (mainTabsActivityController != null) {

@@ -60,11 +60,21 @@ public class DialogsChannelsAdapter extends UniversalAdapter {
         update(false);
     }
 
+    private long silentLastMyChannelsUpdateMs;
+
     public void updateMyChannels() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!myChannels.isEmpty() && now - silentLastMyChannelsUpdateMs < 2000L) {
+            return;
+        }
+        silentLastMyChannelsUpdateMs = now;
         ArrayList<TLRPC.Chat> channels = new ArrayList<>();
-        ArrayList<TLRPC.Dialog> dialogs = MessagesController.getInstance(currentAccount).getAllDialogs();
-        for (TLRPC.Dialog d : dialogs) {
-            TLRPC.Chat chat = MessagesController.getInstance(currentAccount).getChat(-d.id);
+        MessagesController mc = MessagesController.getInstance(currentAccount);
+        ArrayList<TLRPC.Dialog> dialogs = mc.getAllDialogs();
+        for (int i = 0, N = dialogs.size(); i < N; i++) {
+            TLRPC.Dialog d = dialogs.get(i);
+            if (d.id >= 0) continue;
+            TLRPC.Chat chat = mc.getChat(-d.id);
             if (chat == null || !ChatObject.isChannelAndNotMegaGroup(chat) || !ChatObject.isPublic(chat) || ChatObject.isNotInChat(chat)) continue;
             channels.add(chat);
             if (channels.size() >= 100)

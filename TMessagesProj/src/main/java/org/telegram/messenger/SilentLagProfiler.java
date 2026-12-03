@@ -1175,6 +1175,13 @@ public class SilentLagProfiler {
             sb.append("SilentAdsManager: error ").append(t.getMessage()).append("\n");
         }
         try {
+            MessagesController mc = MessagesController.getInstance(account);
+            sb.append("DialogsCount: allDialogs=").append(mc.allDialogs != null ? mc.allDialogs.size() : 0)
+                    .append(" dialogs_dict=").append(mc.dialogs_dict != null ? mc.dialogs_dict.size() : 0)
+                    .append(" filters=").append(mc.dialogFilters != null ? mc.dialogFilters.size() : 0).append("\n");
+        } catch (Throwable ignored) {
+        }
+        try {
             sb.append("SilentProxyManager: proxies=").append(SharedConfig.proxyList != null ? SharedConfig.proxyList.size() : 0)
                     .append(" enabled=").append(SharedConfig.isProxyEnabled()).append("\n");
         } catch (Throwable ignored) {

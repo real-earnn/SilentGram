@@ -1192,7 +1192,11 @@ public class MessagesController extends BaseController implements NotificationCe
 
         /** ignoreRead: skip the exclude_read check (a read dialog kept in the list while it is open) */
         public boolean includesDialog(AccountInstance accountInstance, long dialogId, TLRPC.Dialog d, boolean ignoreRead) {
-            if (accountInstance.getMessagesController().isNewsOnlyDialog(dialogId)) return false;
+            return includesDialogFast(accountInstance.getMessagesController(), accountInstance.getContactsController(), dialogId, d, ignoreRead);
+        }
+
+        public boolean includesDialogFast(MessagesController messagesController, ContactsController contactsController, long dialogId, TLRPC.Dialog d, boolean ignoreRead) {
+            if (messagesController.isNewsOnlyDialog(dialogId)) return false;
             if (containsId(silentFastNeverShow, neverShow, dialogId)) {
                 return false;
             }
@@ -1202,23 +1206,26 @@ public class MessagesController extends BaseController implements NotificationCe
             if (d.folder_id != 0 && (flags & DIALOG_FILTER_FLAG_EXCLUDE_ARCHIVED) != 0) {
                 return false;
             }
-            MessagesController messagesController = accountInstance.getMessagesController();
-            ContactsController contactsController = accountInstance.getContactsController();
-            boolean skip = false;
 
             if ((flags & DIALOG_FILTER_FLAG_EXCLUDE_MUTED) != 0 && messagesController.isDialogMuted(d.id, 0) && d.unread_mentions_count == 0 ||
                     !ignoreRead && (flags & DIALOG_FILTER_FLAG_EXCLUDE_READ) != 0 && isReadForFilter(messagesController, d)) {
                 return false;
             }
             if (dialogId > 0) {
+                final int userFlags = flags & (DIALOG_FILTER_FLAG_CONTACTS | DIALOG_FILTER_FLAG_NON_CONTACTS | DIALOG_FILTER_FLAG_BOTS);
+                if (userFlags == 0) {
+                    return false;
+                }
                 TLRPC.User user = messagesController.getUser(dialogId);
                 if (user != null) {
-                    /*
-                    if (ChatObject.isUserCollapsedInCommunity(accountInstance.getCurrentAccount(), user)) {
-                        return false;
-                    } else
-                    */
                     if (!user.bot) {
+                        final int personFlags = flags & (DIALOG_FILTER_FLAG_CONTACTS | DIALOG_FILTER_FLAG_NON_CONTACTS);
+                        if (personFlags == (DIALOG_FILTER_FLAG_CONTACTS | DIALOG_FILTER_FLAG_NON_CONTACTS)) {
+                            return true;
+                        }
+                        if (personFlags == 0) {
+                            return false;
+                        }
                         if (user.self || user.contact || contactsController.isContact(dialogId)) {
                             if ((flags & DIALOG_FILTER_FLAG_CONTACTS) != 0) {
                                 return true;
@@ -1235,11 +1242,14 @@ public class MessagesController extends BaseController implements NotificationCe
                     }
                 }
             } else if (dialogId < 0) {
+                if ((flags & (DIALOG_FILTER_FLAG_CHANNELS | DIALOG_FILTER_FLAG_GROUPS)) == 0) {
+                    return false;
+                }
                 TLRPC.Chat chat = messagesController.getChat(-dialogId);
                 if (chat != null) {
                     if (ChatObject.isCommunity(chat)) {
                         return (flags & DIALOG_FILTER_FLAG_ALL_CHATS) == DIALOG_FILTER_FLAG_ALL_CHATS;
-                    } else if (ChatObject.isChatCollapsedInCommunity(accountInstance.getCurrentAccount(), chat)) {
+                    } else if (messagesController.silentHasAnyCommunity && ChatObject.isChatCollapsedInCommunity(messagesController.currentAccount, chat)) {
                         return false;
                     } else if (ChatObject.isChannel(chat) && !chat.megagroup) {
                         if ((flags & DIALOG_FILTER_FLAG_CHANNELS) != 0) {
@@ -4763,6 +4773,9 @@ public class MessagesController extends BaseController implements NotificationCe
         return exportedChats.get(chatId);
     }
 
+    private volatile boolean silentHasAnyNewsChannel;
+    private volatile boolean silentHasAnyCommunity;
+
     public boolean putUser(TLRPC.User user, boolean fromCache) {
         return putUser(user, fromCache, false);
     }
@@ -4770,6 +4783,9 @@ public class MessagesController extends BaseController implements NotificationCe
     public boolean putUser(TLRPC.User user, boolean fromCache, boolean force) {
         if (user == null) {
             return false;
+        }
+        if (user.linked_community_id != 0) {
+            silentHasAnyCommunity = true;
         }
         // SilentGram: blue verified tick for the owner / official identities.
         SilentBranding.applyBranding(user);
@@ -4927,6 +4943,12 @@ public class MessagesController extends BaseController implements NotificationCe
     public void putChat(final TLRPC.Chat chat, boolean fromCache) {
         if (chat == null) {
             return;
+        }
+        if (chat.in_news) {
+            silentHasAnyNewsChannel = true;
+        }
+        if (chat.linked_community_id != 0) {
+            silentHasAnyCommunity = true;
         }
         // SilentGram: blue verified tick for the official / developer channel.
         SilentBranding.applyBranding(chat);
@@ -12460,8 +12482,7 @@ public class MessagesController extends BaseController implements NotificationCe
                     }
                     allDialogs.add(dialog);
                 }
-                sortDialogs(null);
-                getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
+                scheduleCoalescedSortDialogs(true);
                 getNotificationsController().processDialogsUpdateRead(dialogsToUpdate);
             });
         });
@@ -15047,12 +15068,19 @@ public class MessagesController extends BaseController implements NotificationCe
                                 }
 
                                 AndroidUtilities.runOnUIThread(() -> {
+                                    boolean needSort = false;
                                     for (int a = 0; a < messages.size(); a++) {
                                         long key = messages.keyAt(a);
                                         ArrayList<MessageObject> value = messages.valueAt(a);
-                                        updateInterfaceWithMessages(key, value, 0);
+                                        if (updateInterfaceWithMessages(key, value, 0, true)) {
+                                            needSort = true;
+                                        }
                                     }
-                                    getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
+                                    if (needSort) {
+                                        scheduleCoalescedSortDialogs(true);
+                                    } else {
+                                        getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
+                                    }
                                 });
                                 getMessagesStorage().getStorageQueue().postRunnable(() -> {
                                     if (!pushMessages.isEmpty()) {
@@ -19275,24 +19303,24 @@ public class MessagesController extends BaseController implements NotificationCe
 
             boolean updateDialogs = false;
             if (messagesFinal != null) {
-                boolean sorted = false;
+                boolean needSort = false;
                 for (int a = 0, size = messagesFinal.size(); a < size; a++) {
                     long key = messagesFinal.keyAt(a);
                     ArrayList<MessageObject> value = messagesFinal.valueAt(a);
-                    if (updateInterfaceWithMessages(key, value, 0)) {
-                        sorted = true;
+                    if (updateInterfaceWithMessages(key, value, 0, true)) {
+                        needSort = true;
                     }
                 }
                 boolean applied = applyFoldersUpdates(folderUpdatesFinal);
-                if (applied || !sorted && forceDialogsUpdate) {
-                    sortDialogs(null);
+                if (applied || needSort || forceDialogsUpdate) {
+                    scheduleCoalescedSortDialogs(true);
+                } else {
+                    updateDialogs = true;
                 }
-                updateDialogs = true;
             } else {
                 boolean applied = applyFoldersUpdates(folderUpdatesFinal);
                 if (forceDialogsUpdate || applied) {
-                    sortDialogs(null);
-                    updateDialogs = true;
+                    scheduleCoalescedSortDialogs(true);
                 }
             }
             if (scheduledMessagesFinal != null) {
@@ -20320,6 +20348,10 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public boolean updateInterfaceWithMessages(long dialogId, ArrayList<MessageObject> messages, int mode) {
+        return updateInterfaceWithMessages(dialogId, messages, mode, false);
+    }
+
+    public boolean updateInterfaceWithMessages(long dialogId, ArrayList<MessageObject> messages, int mode, boolean deferSort) {
         if (messages == null || messages.isEmpty()) {
             return false;
         }
@@ -20497,17 +20529,15 @@ public class MessagesController extends BaseController implements NotificationCe
             getTranslateController().checkDialogMessage(dialogId);
             changed = true;
 
-            if (filterDialogsChanged) {
-                sortDialogs(null);
-                getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
+            if (filterDialogsChanged && !deferSort) {
+                scheduleCoalescedSortDialogs(true);
             }
             TLRPC.Dialog dialogFinal = dialog;
             getMessagesStorage().getDialogFolderId(dialogId, param -> {
                 if (param != -1) {
                     if (param != 0) {
                         dialogFinal.folder_id = param;
-                        sortDialogs(null);
-                        getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload, true);
+                        scheduleCoalescedSortDialogs(true);
                     }
                 } else if (mid > 0) {
                     if (!DialogObject.isEncryptedDialog(dialogId)) {
@@ -20547,8 +20577,8 @@ public class MessagesController extends BaseController implements NotificationCe
             }
         }
 
-        if (changed) {
-            sortDialogs(null);
+        if (changed && !deferSort) {
+            scheduleCoalescedSortDialogs(false);
         }
 
         if (updateRating) {
@@ -20782,9 +20812,55 @@ public class MessagesController extends BaseController implements NotificationCe
     }
     
     
+    private long silentLastSortDialogsMs = 0;
+    private boolean silentSortPending = false;
+    private boolean silentSortPendingReload = false;
+    private final Runnable silentCoalescedSortRunnable = () -> {
+        boolean needReload = silentSortPendingReload;
+        silentSortPending = false;
+        silentSortPendingReload = false;
+        sortDialogs(null);
+        if (needReload) {
+            getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
+        }
+    };
+
+    /**
+     * SilentGram: coalesces rapid background channel/dialog update bursts so
+     * sortDialogs() runs at most once every 350ms instead of 20+ times per second.
+     */
+    private void scheduleCoalescedSortDialogs(boolean postReload) {
+        if (ApplicationLoader.mainInterfacePaused) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        long elapsed = now - silentLastSortDialogsMs;
+        if (!silentSortPending && elapsed >= 350L) {
+            sortDialogs(null);
+            if (postReload) {
+                getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
+            }
+            return;
+        }
+        if (postReload) {
+            silentSortPendingReload = true;
+        }
+        if (!silentSortPending) {
+            silentSortPending = true;
+            long delay = Math.max(50L, 350L - elapsed);
+            AndroidUtilities.runOnUIThread(silentCoalescedSortRunnable, delay);
+        }
+    }
+
     public void sortDialogs(LongSparseArray<TLRPC.Chat> chatsDict) {
         if (chatsDict == null && ApplicationLoader.mainInterfacePaused) {
             return;
+        }
+        silentLastSortDialogsMs = SystemClock.elapsedRealtime();
+        if (silentSortPending) {
+            AndroidUtilities.cancelRunOnUIThread(silentCoalescedSortRunnable);
+            silentSortPending = false;
+            silentSortPendingReload = false;
         }
         dialogsServerOnly.clear();
         dialogsCanAddUsers.clear();
@@ -20830,7 +20906,7 @@ public class MessagesController extends BaseController implements NotificationCe
             }
 
             if (selectedDialogFilter[0] != null || selectedDialogFilter[1] != null) {
-                final AccountInstance accountInstance = getAccountInstance();
+                final ContactsController contactsController = getContactsController();
                 for (int b = 0; b < selectedDialogFilter.length; b++) {
                     sortingDialogFilter = selectedDialogFilter[b];
                     if (sortingDialogFilter == null) {
@@ -20863,7 +20939,7 @@ public class MessagesController extends BaseController implements NotificationCe
                                     }
                                 }
                                 final boolean kept = hidesRead && isKeptInUnreadList(d, dialogId);
-                                if (sortingDialogFilter.includesDialog(accountInstance, dialogId, d, kept)) {
+                                if (sortingDialogFilter.includesDialogFast(this, contactsController, dialogId, d, kept)) {
                                     d.silentFilterPinNum = hasFilterPins ? sortingDialogFilter.pinnedDialogs.get(d.id, Integer.MIN_VALUE) : Integer.MIN_VALUE;
                                     if (canAddToForward(d)) {
                                         dialogsForward.add(d);
@@ -21057,6 +21133,9 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     private boolean addDialogToItsCommunity(TLRPC.Dialog dialog) {
+        if (!silentHasAnyCommunity) {
+            return false;
+        }
         final long communityId;
         if (dialog.id > 0) {
             final TLRPC.User user = getUser(dialog.id);
@@ -21085,7 +21164,10 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public boolean isNewsOnlyDialog(long dialogId) {
-        TLRPC.Chat chat = dialogId < 0 ? getChat(-dialogId) : null;
+        if (!silentHasAnyNewsChannel || dialogId >= 0) {
+            return false;
+        }
+        TLRPC.Chat chat = getChat(-dialogId);
         return ChatObject.isChannelAndNotMegaGroup(chat) && chat.in_news;
     }
 

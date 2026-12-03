@@ -805,6 +805,17 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
         sizeNotifierFrameLayout.addView(proxyButtonView, LayoutHelper.createFrame(32, 32, Gravity.RIGHT | Gravity.TOP, 16, 16, 16, 16));
         updateProxyButton(false, true);
 
+        silentBotMenuButton = new ImageView(context);
+        silentBotMenuButton.setScaleType(ImageView.ScaleType.CENTER);
+        silentBotMenuButton.setImageResource(R.drawable.ic_ab_other);
+        silentBotMenuButton.setContentDescription(getString(R.string.AccDescrMoreOptions));
+        silentBotMenuButton.setOnClickListener(v -> {
+            org.telegram.ui.Components.ItemOptions options = org.telegram.ui.Components.ItemOptions.makeOptions(LoginActivity.this, silentBotMenuButton);
+            options.add(R.drawable.msg_bots, "Bot Login", this::showSilentBotLoginDialog);
+            options.show();
+        });
+        sizeNotifierFrameLayout.addView(silentBotMenuButton, LayoutHelper.createFrame(40, 40, Gravity.RIGHT | Gravity.TOP, 0, 12, 12, 0));
+
         radialProgressView = new RadialProgressView(context);
         radialProgressView.setSize(AndroidUtilities.dp(20));
         radialProgressView.setAlpha(0);
@@ -836,6 +847,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             }
             if (currentViewNum == a) {
                 backButtonView.setVisibility(v.needBackButton() || newAccount || activityMode == MODE_CHANGE_PHONE_NUMBER ? View.VISIBLE : View.GONE);
+                updateSilentBotMenuVisibility();
                 v.setVisibility(View.VISIBLE);
                 v.onShow();
 
@@ -1570,6 +1582,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             final SlideView newView = views[page];
             currentViewNum = page;
             backButtonView.setVisibility(newView.needBackButton() || newAccount ? View.VISIBLE : View.GONE);
+            updateSilentBotMenuVisibility();
 
             newView.setParams(params, false);
             setParentActivityTitle(newView.getHeaderName());
@@ -1602,6 +1615,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             views[currentViewNum].setVisibility(View.GONE);
             views[currentViewNum].onHide();
             currentViewNum = page;
+            updateSilentBotMenuVisibility();
             views[page].setParams(params, false);
             views[page].setVisibility(View.VISIBLE);
             setParentActivityTitle(views[page].getHeaderName());
@@ -1609,6 +1623,83 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
 
             setCustomKeyboardVisible(views[page].hasCustomKeyboard(), false);
         }
+    }
+
+    private ImageView silentBotMenuButton;
+    private int silentBotMenuFilterColor, silentBotMenuSelectorColor;
+
+    private void updateSilentBotMenuVisibility() {
+        if (silentBotMenuButton != null) {
+            boolean show = currentViewNum == VIEW_PHONE_INPUT && activityMode == MODE_DEFAULT;
+            silentBotMenuButton.setVisibility(show ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void showSilentBotLoginDialog() {
+        if (getParentActivity() == null) {
+            return;
+        }
+        Context ctx = getParentActivity();
+        AlertDialog.Builder builder = new AlertDialog.Builder(ctx);
+        builder.setTitle("Bot Login");
+        builder.setMessage("Enter the bot token from @BotFather:");
+
+        FrameLayout container = new FrameLayout(ctx);
+        org.telegram.ui.Components.EditTextBoldCursor editText = new org.telegram.ui.Components.EditTextBoldCursor(ctx);
+        editText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+        editText.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
+        editText.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint));
+        editText.setHint("123456789:ABCdefGHIjklMNO...");
+        editText.setBackground(Theme.createEditTextDrawable(ctx, true));
+        editText.setSingleLine(true);
+        editText.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        editText.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+        editText.setCursorSize(AndroidUtilities.dp(20));
+        editText.setCursorWidth(1.5f);
+        container.addView(editText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 6, 24, 6));
+        builder.setView(container);
+
+        builder.setPositiveButton("Login", (dialog, which) -> {
+            String token = editText.getText() != null ? editText.getText().toString().trim() : "";
+            silentLoginWithBotToken(token);
+        });
+        builder.setNegativeButton(getString(R.string.Cancel), null);
+        AlertDialog dialog = builder.create();
+        showDialog(dialog);
+        AndroidUtilities.runOnUIThread(() -> {
+            editText.requestFocus();
+            AndroidUtilities.showKeyboard(editText);
+        }, 120);
+    }
+
+    private void silentLoginWithBotToken(String token) {
+        if (TextUtils.isEmpty(token) || !token.contains(":")) {
+            needShowAlert(getString(R.string.AppName), "Please enter a valid bot token (example: 123456789:ABC...).");
+            return;
+        }
+        needShowProgress(0);
+        TLRPC.TL_auth_importBotAuthorization req = new TLRPC.TL_auth_importBotAuthorization();
+        req.flags = 0;
+        req.api_id = BuildVars.APP_ID;
+        req.api_hash = BuildVars.APP_HASH;
+        req.bot_auth_token = token;
+        ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            needHideProgress(false);
+            if (error == null && response instanceof TLRPC.TL_auth_authorization) {
+                onAuthSuccess((TLRPC.TL_auth_authorization) response);
+            } else {
+                String msg = (error != null && !TextUtils.isEmpty(error.text))
+                        ? error.text
+                        : getString(R.string.ErrorOccurred);
+                if ("ACCESS_TOKEN_INVALID".equals(msg) || "ACCESS_TOKEN_EXPIRED".equals(msg)) {
+                    msg = "Invalid or revoked bot token. Please check your token from @BotFather.";
+                }
+                needShowAlert(getString(R.string.AppName), msg);
+            }
+        }), ConnectionsManager.RequestFlagFailOnServerErrors
+                | ConnectionsManager.RequestFlagWithoutLogin
+                | ConnectionsManager.RequestFlagTryDifferentDc
+                | ConnectionsManager.RequestFlagEnableUnauthorized);
     }
 
     @Override
@@ -8799,6 +8890,8 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             proxyDrawableColor = proxyColor;
         }
         proxyButtonSelectorColor = applySelectorBackground(proxyButtonView, Theme.getColor(Theme.key_listSelector), proxyButtonSelectorColor, Theme.RIPPLE_MASK_CIRCLE_20DP);
+        silentBotMenuFilterColor = applyColorFilter(silentBotMenuButton, Theme.getColor(Theme.key_windowBackgroundWhiteBlackText), silentBotMenuFilterColor, PorterDuff.Mode.SRC_ATOP);
+        silentBotMenuSelectorColor = applySelectorBackground(silentBotMenuButton, Theme.getColor(Theme.key_listSelector), silentBotMenuSelectorColor, Theme.RIPPLE_MASK_CIRCLE_20DP);
 
         radialProgressView.setProgressColor(Theme.getColor(Theme.key_chats_actionBackground));
 

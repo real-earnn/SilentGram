@@ -74,7 +74,13 @@ public final class SilentPush {
 
     /** Wakes every logged-in account so it fetches updates and shows notifications. */
     public static void onWake() {
+        if (!SharedSettings.silentPushEnabled.get()) {
+            return;
+        }
         AndroidUtilities.runOnUIThread(() -> {
+            if (!SharedSettings.silentPushEnabled.get()) {
+                return;
+            }
             ApplicationLoader.postInitApplication();
             for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
                 if (UserConfig.getInstance(a).isClientActivated()) {
@@ -90,12 +96,15 @@ public final class SilentPush {
         // Compute the endpoint before the switch flips, so turning off can still name it.
         final String webPushToken = TextUtils.isEmpty(SharedConfig.pushString) ? null : webPushToken(SharedConfig.pushString);
         SharedSettings.silentPushEnabled.set(enabled);
-        if (webPushToken == null) {
-            return;
-        }
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
             final UserConfig userConfig = UserConfig.getInstance(a);
             if (!userConfig.isClientActivated()) {
+                continue;
+            }
+            if (!enabled) {
+                NotificationsController.getInstance(a).removeAllNotifications();
+            }
+            if (webPushToken == null) {
                 continue;
             }
             userConfig.registeredForPush = false;

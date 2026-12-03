@@ -1481,6 +1481,10 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
         recyclerListView.invalidate();
     }
 
+    public boolean isSilentAccountsMode() {
+        return silentAccountsMode;
+    }
+
     public boolean openOverscrollSelectedStory() {
         // SilentGram H3: account circles have no story to open on overscroll.
         if (silentAccountsMode) {
