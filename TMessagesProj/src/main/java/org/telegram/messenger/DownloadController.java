@@ -1354,6 +1354,7 @@ public class DownloadController extends BaseController implements NotificationCe
             listenerInProgress = false;
             processLaterArrays();
             checkDownloadFinished(fileName, canceled);
+            SilentDownloadNotificationService.onDownloadFinished(fileName, false);
         } else if (id == NotificationCenter.fileLoaded || id == NotificationCenter.httpFileDidLoad) {
             listenerInProgress = true;
             String fileName = (String) args[0];
@@ -1379,19 +1380,23 @@ public class DownloadController extends BaseController implements NotificationCe
             listenerInProgress = false;
             processLaterArrays();
             checkDownloadFinished(fileName, 0);
+            SilentDownloadNotificationService.onDownloadFinished(fileName, true);
         } else if (id == NotificationCenter.fileLoadProgressChanged) {
             listenerInProgress = true;
             String fileName = (String) args[0];
+            Long loadedSize = (Long) args[1];
+            Long totalSize = (Long) args[2];
             ArrayList<WeakReference<FileDownloadProgressListener>> arrayList = loadingFileObservers.get(fileName);
             if (arrayList != null) {
-                Long loadedSize = (Long) args[1];
-                Long totalSize = (Long) args[2];
                 for (int a = 0, size = arrayList.size(); a < size; a++) {
                     WeakReference<FileDownloadProgressListener> reference = arrayList.get(a);
                     if (reference.get() != null) {
                         reference.get().onProgressDownload(fileName, loadedSize, totalSize);
                     }
                 }
+            }
+            if (loadedSize != null && totalSize != null) {
+                SilentDownloadNotificationService.onDownloadProgress(fileName, loadedSize, totalSize);
             }
             listenerInProgress = false;
             processLaterArrays();
@@ -1475,6 +1480,7 @@ public class DownloadController extends BaseController implements NotificationCe
         if (parentDocument == null) {
             return;
         }
+        SilentDownloadNotificationService.onDownloadStarted(parentDocument, parentObject);
         AndroidUtilities.runOnUIThread(() -> {
             if (parentDocument == null) {
                 return;
@@ -1537,6 +1543,7 @@ public class DownloadController extends BaseController implements NotificationCe
             return;
         }
         TLRPC.Document document = parentObject.getDocument();
+        SilentDownloadNotificationService.onDownloadFinished(parentObject.getFileName(), true);
         AndroidUtilities.runOnUIThread(() -> {
             boolean removed = false;
             for (int i = 0; i < downloadingFiles.size(); i++) {
@@ -1579,6 +1586,7 @@ public class DownloadController extends BaseController implements NotificationCe
         if (parentObject == null) {
             return;
         }
+        SilentDownloadNotificationService.onDownloadFinished(parentObject.getFileName(), false);
 
         AndroidUtilities.runOnUIThread(() -> {
             boolean removed = false;
