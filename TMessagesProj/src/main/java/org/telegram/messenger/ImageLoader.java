@@ -4704,6 +4704,31 @@ public class ImageLoader {
         return cacheOutQueue;
     }
 
+    public String getLagProfilerSummary() {
+        try {
+            StringBuilder sb = new StringBuilder();
+            if (memCache != null) {
+                sb.append("memCache=").append(memCache.size() / 1024).append("/").append(memCache.maxSize() / 1024).append("KB");
+            }
+            if (smallImagesMemCache != null) {
+                sb.append(" smallCache=").append(smallImagesMemCache.size() / 1024).append("/").append(smallImagesMemCache.maxSize() / 1024).append("KB");
+            }
+            if (lottieMemCache != null) {
+                sb.append(" lottieCache=").append(lottieMemCache.size()).append("/").append(lottieMemCache.maxSize());
+            }
+            if (wallpaperMemCache != null) {
+                sb.append(" wallCache=").append(wallpaperMemCache.size() / 1024).append("/").append(wallpaperMemCache.maxSize() / 1024).append("KB");
+            }
+            sb.append(" loadingByUrl=").append(imageLoadingByUrl != null ? imageLoadingByUrl.size() : 0);
+            sb.append(" loadingByKeys=").append(imageLoadingByKeys != null ? imageLoadingByKeys.size() : 0);
+            sb.append(" animatedDrawables=").append(cachedAnimatedFileDrawables != null ? cachedAnimatedFileDrawables.size() : 0);
+            sb.append(" fileProgresses=").append(fileProgresses != null ? fileProgresses.size() : 0);
+            return sb.toString();
+        } catch (Throwable t) {
+            return "error: " + t.getMessage();
+        }
+    }
+
     public static class MessageThumb {
         BitmapDrawable drawable;
         String key;

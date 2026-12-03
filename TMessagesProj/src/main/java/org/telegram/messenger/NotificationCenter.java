@@ -1269,4 +1269,57 @@ public class NotificationCenter {
             }
         }
     }
+
+    /** Read-only summary of registered observers and leaked delegates (call on UI thread). */
+    public String getLagProfilerSummary() {
+        int total = 0;
+        int leakedFragments = 0;
+        int leakedSheets = 0;
+        int leakedDestroyedCtx = 0;
+        int detachedViews = 0;
+        ArrayList<int[]> counts = new ArrayList<>();
+        for (int i = 0; i < observers.size(); i++) {
+            int id = observers.keyAt(i);
+            ArrayList<NotificationCenterDelegate> list = observers.valueAt(i);
+            if (list == null) continue;
+            int sz = list.size();
+            total += sz;
+            if (sz > 0) {
+                counts.add(new int[]{id, sz});
+            }
+            for (int a = 0; a < sz; a++) {
+                NotificationCenterDelegate d = list.get(a);
+                if (d instanceof BaseFragment) {
+                    if (((BaseFragment) d).isFinished) leakedFragments++;
+                } else if (d instanceof BottomSheet) {
+                    if (((BottomSheet) d).isDismissed()) leakedSheets++;
+                } else if (d instanceof View) {
+                    View v = (View) d;
+                    if (isContextDestroyed(v.getContext())) {
+                        leakedDestroyedCtx++;
+                    } else if (!v.isAttachedToWindow()) {
+                        detachedViews++;
+                    }
+                } else if (d instanceof Context) {
+                    if (isContextDestroyed((Context) d)) leakedDestroyedCtx++;
+                }
+            }
+        }
+        java.util.Collections.sort(counts, (a, b) -> Integer.compare(b[1], a[1]));
+        StringBuilder sb = new StringBuilder();
+        sb.append("total=").append(total)
+                .append(" keys=").append(observers.size())
+                .append(" leakedFrag=").append(leakedFragments)
+                .append(" leakedSheet=").append(leakedSheets)
+                .append(" leakedCtx=").append(leakedDestroyedCtx)
+                .append(" detachedViews=").append(detachedViews)
+                .append(" topIDs=[");
+        int lim = Math.min(10, counts.size());
+        for (int i = 0; i < lim; i++) {
+            if (i > 0) sb.append(", ");
+            sb.append("#").append(counts.get(i)[0]).append(":").append(counts.get(i)[1]);
+        }
+        sb.append("]");
+        return sb.toString();
+    }
 }

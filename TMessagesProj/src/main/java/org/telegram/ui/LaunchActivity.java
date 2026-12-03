@@ -542,6 +542,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             if (getLastFragment() != null && getLastFragment().getLastStoryViewer() != null) {
                 getLastFragment().getLastStoryViewer().updatePlayingMode();
             }
+            BaseFragment topFrag = getLastFragment();
+            org.telegram.messenger.SilentLagProfiler.recordScreenChange(
+                    topFrag != null ? topFrag.getClass().getSimpleName() : "Empty",
+                    actionBarLayout != null && actionBarLayout.getFragmentStack() != null ? actionBarLayout.getFragmentStack().size() : 0);
         });
         actionBarLayout.setDelegate(this);
         Theme.loadWallpaper(true);

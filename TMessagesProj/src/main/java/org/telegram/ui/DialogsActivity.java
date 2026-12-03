@@ -14130,7 +14130,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 io.dismiss();
             } catch (Throwable ignored) {
             }
-            org.telegram.messenger.SilentDownloadDebugLog.exportToDownloads(getParentActivity(), currentAccount);
+            org.telegram.messenger.SilentLagProfiler.exportToDownloads(getParentActivity(), currentAccount);
         };
         chatLockItem.setOnTouchListener((v, event) -> {
             if (event.getAction() == MotionEvent.ACTION_DOWN) {

@@ -389,6 +389,7 @@ public class ApplicationLoader extends Application {
         // SilentGram: fetch a fresh MTProto proxy list from our own API and
         // connect through it invisibly, so the user never has to find a proxy.
         SilentProxyManager.init();
+        SilentLagProfiler.install(applicationContext);
 
         //if (BuildConfig.DEBUG_PRIVATE_VERSION) {
         //    Choreographer60FpsContent.getInstance().addFrameCallback(debugEverySecondChecks, 1);

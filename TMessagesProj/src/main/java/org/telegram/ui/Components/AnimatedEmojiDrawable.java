@@ -108,6 +108,55 @@ public class AnimatedEmojiDrawable extends Drawable {
         }
     }
 
+    /** Read-only summary of cached & attached AnimatedEmojiDrawables (call on UI thread). */
+    public static String getLagProfilerSummary() {
+        if (globalEmojiCache == null) {
+            return "globalEmojiCache=null";
+        }
+        int totalDrawables = 0;
+        int attachedDrawables = 0;
+        int totalViews = 0;
+        int detachedViews = 0;
+        int totalHolders = 0;
+        android.util.SparseIntArray byType = new android.util.SparseIntArray();
+        for (int i = 0; i < globalEmojiCache.size(); i++) {
+            LongSparseArray<AnimatedEmojiDrawable> map = globalEmojiCache.valueAt(i);
+            if (map == null) continue;
+            for (int j = 0; j < map.size(); j++) {
+                AnimatedEmojiDrawable d = map.valueAt(j);
+                if (d == null) continue;
+                totalDrawables++;
+                byType.put(d.cacheType, byType.get(d.cacheType) + 1);
+                if (d.attached) attachedDrawables++;
+                if (d.views != null) {
+                    totalViews += d.views.size();
+                    for (int k = 0; k < d.views.size(); k++) {
+                        View v = d.views.get(k);
+                        if (v != null && !v.isAttachedToWindow()) {
+                            detachedViews++;
+                        }
+                    }
+                }
+                if (d.holders != null) {
+                    totalHolders += d.holders.size();
+                }
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("total=").append(totalDrawables)
+                .append(" attached=").append(attachedDrawables)
+                .append(" views=").append(totalViews)
+                .append(" (detached=").append(detachedViews).append(")")
+                .append(" holders=").append(totalHolders)
+                .append(" byCacheType={");
+        for (int i = 0; i < byType.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(byType.keyAt(i)).append(":").append(byType.valueAt(i));
+        }
+        sb.append("}");
+        return sb.toString();
+    }
+
     private static boolean LOG_MEMORY_LEAK = false;
 
     @NonNull

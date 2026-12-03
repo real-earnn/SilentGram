@@ -345,4 +345,21 @@ public class SilentAdsManager {
         }
         return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date(ms));
     }
+
+    public synchronized String getLagProfilerSummary() {
+        int listeners;
+        synchronized (poolListeners) {
+            listeners = poolListeners.size();
+        }
+        return "initStarted=" + initStarted
+                + " initialized=" + initialized
+                + " pool=" + pool.size()
+                + " loadInFlight=" + loadInFlight
+                + " loadAttempts=" + loadAttempts
+                + " listeners=" + listeners
+                + " testMode=" + USE_TEST_ADS
+                + " state=" + lastLoadState
+                + (lastLoadError != null ? " err=" + lastLoadError : "")
+                + (lastShownPlacement != null ? " lastShown=" + lastShownPlacement : "");
+    }
 }
