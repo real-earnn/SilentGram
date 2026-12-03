@@ -3413,6 +3413,17 @@ public class MediaDataController extends BaseController {
             }
         }
 
+        // SilentGram: track emoji-pack import order (oldest first) for stacked
+        // premium-emoji selection and newest-first panel order. toggle: 2 =
+        // install, 1 = archive (order unchanged), 0 = uninstall.
+        if (type == TYPE_EMOJIPACKS && stickerSet != null && stickerSet.short_name != null && !stickerSet.short_name.isEmpty()) {
+            if (toggle == 2) {
+                SilentPackOrder.noteInstalled(stickerSet.short_name);
+            } else if (toggle == 0) {
+                SilentPackOrder.noteRemoved(stickerSet.short_name);
+            }
+        }
+
         loadHash[type] = calcStickersHash(stickerSets[type]);
         putStickersToCache(type, stickerSets[type], loadDate[type], loadHash[type]);
 
@@ -9478,6 +9489,17 @@ public class MediaDataController extends BaseController {
     private boolean triedLoadingEmojipacks = false;
 
     public void fillWithAnimatedEmoji(ArrayList<KeywordResult> result, Integer maxAnimatedPerEmojiInput, boolean allowTopicIcons, boolean forcePremium, boolean includeOnlyTextColor, Runnable onDone) {
+        fillWithAnimatedEmoji(result, maxAnimatedPerEmojiInput, allowTopicIcons, forcePremium, includeOnlyTextColor, null, 0, onDone);
+    }
+
+    /**
+     * SilentGram: stacked premium-emoji selection. When the user typed a run of
+     * stackedRunCount identical plain emojis (stackedBaseEmoji, e.g. "❤❤" -> base
+     * "❤", count 2), only the stackedRunCount-th imported pack's premium for
+     * that base emoji is returned (clamped to the last pack). Pass null / 0 for
+     * the normal behaviour (all packs, recents first).
+     */
+    public void fillWithAnimatedEmoji(ArrayList<KeywordResult> result, Integer maxAnimatedPerEmojiInput, boolean allowTopicIcons, boolean forcePremium, boolean includeOnlyTextColor, String stackedBaseEmoji, int stackedRunCount, Runnable onDone) {
         if (result == null || result.isEmpty()) {
             if (onDone != null) {
                 onDone.run();
@@ -9487,6 +9509,24 @@ public class MediaDataController extends BaseController {
         final ArrayList<TLRPC.TL_messages_stickerSet>[] emojiPacks = new ArrayList[1];
         emojiPacks[0] = getStickerSets(TYPE_EMOJIPACKS);
         final Runnable fillRunnable = () -> {
+            // SilentGram: the stacked run's target pack (import order, oldest
+            // first): run of N identical emojis -> Nth imported pack, clamped
+            // to the last pack when fewer packs are installed.
+            TLRPC.TL_messages_stickerSet stackedTargetPack = null;
+            if (stackedRunCount > 0 && stackedBaseEmoji != null && emojiPacks[0] != null) {
+                ArrayList<String> importOrder = SilentPackOrder.getOrderSynced(emojiPacks[0]);
+                if (!importOrder.isEmpty()) {
+                    int targetIndex = Math.min(stackedRunCount, importOrder.size()) - 1;
+                    String targetShortName = importOrder.get(targetIndex);
+                    for (int j = 0; j < emojiPacks[0].size(); ++j) {
+                        TLRPC.TL_messages_stickerSet set = emojiPacks[0].get(j);
+                        if (set != null && set.set != null && targetShortName.equals(set.set.short_name)) {
+                            stackedTargetPack = set;
+                            break;
+                        }
+                    }
+                }
+            }
             ArrayList<TLRPC.StickerSetCovered> featuredSets = getFeaturedEmojiSets();
             ArrayList<KeywordResult> animatedResult = new ArrayList<>();
             HashSet<Long> foundEmojis = new HashSet<>();
@@ -9517,7 +9557,10 @@ public class MediaDataController extends BaseController {
                     continue;
                 }
                 animatedEmoji.clear();
-                if (Emoji.recentEmoji != null) {
+                // SilentGram: in stacked-run mode only the target pack counts
+                // for this base emoji (no recents, no other packs, no featured).
+                boolean stackedHere = stackedTargetPack != null && stackedBaseEmoji != null && stackedBaseEmoji.replace("\uFE0F", "").equals(emoji);
+                if (!stackedHere && Emoji.recentEmoji != null) {
                     for (int j = 0; j < Emoji.recentEmoji.size(); ++j) {
                         if (Emoji.recentEmoji.get(j).startsWith("animated_")) {
                             try {
@@ -9543,6 +9586,9 @@ public class MediaDataController extends BaseController {
                 if (animatedEmoji.size() < maxAnimatedPerEmoji && emojiPacks[0] != null) {
                     for (int j = 0; j < emojiPacks[0].size(); ++j) {
                         TLRPC.TL_messages_stickerSet set = emojiPacks[0].get(j);
+                        if (stackedHere && set != stackedTargetPack) {
+                            continue;
+                        }
                         if (set != null && set.packs != null) {
                             for (int k = 0; k < set.packs.size(); ++k) {
                                 TLRPC.TL_stickerPack pack = set.packs.get(k);
@@ -9599,7 +9645,7 @@ public class MediaDataController extends BaseController {
                         }
                     }
                 }
-                if (animatedEmoji.size() < maxAnimatedPerEmoji && featuredSets != null) {
+                if (!stackedHere && animatedEmoji.size() < maxAnimatedPerEmoji && featuredSets != null) {
                     for (int j = 0; j < featuredSets.size(); ++j) {
                         TLRPC.StickerSetCovered set = featuredSets.get(j);
                         if (set == null) {

@@ -468,7 +468,25 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
 //                    containerView.setVisibility(View.VISIBLE);
                     arrowToSpan = lastEmoji;
                     arrowToStart = arrowToEnd = null;
-                    searchAnimated(emoji);
+                    // SilentGram: count a run of identical plain emojis ending
+                    // at the cursor — N copies select the Nth imported pack's
+                    // premium (1 plain -> 1st pack, 2 plain -> 2nd pack, ...).
+                    int runCount = 1;
+                    int emojiLen = emojiEnd - emojiStart;
+                    if (emojiLen > 0) {
+                        String fullText = text.toString();
+                        for (int i = emojiStart - emojiLen; i >= 0; i -= emojiLen) {
+                            if (fullText.substring(i, i + emojiLen).equals(emoji)) {
+                                runCount++;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    stackedRunCount = runCount;
+                    stackedRunStart = emojiStart - (runCount - 1) * emojiLen;
+                    stackedRunEnd = emojiEnd;
+                    searchAnimated(emoji, runCount);
                     if (containerView != null) {
                         containerView.invalidate();
                     }
@@ -482,6 +500,8 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
                 createListView();
 //                containerView.setVisibility(View.VISIBLE);
                 arrowToSpan = null;
+                stackedRunCount = 0;
+                stackedRunStart = stackedRunEnd = -1;
                 searchKeywords(text.toString().substring(0, selectionEnd));
                 if (containerView != null) {
                     containerView.invalidate();
@@ -619,7 +639,7 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
         }
     }
 
-    private void searchAnimated(String emoji) {
+    private void searchAnimated(String emoji, int runCount) {
         if (emoji == null) {
             return;
         }
@@ -641,7 +661,7 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
         searchRunnable = () -> {
             ArrayList<MediaDataController.KeywordResult> standard = new ArrayList<>(1);
             standard.add(new MediaDataController.KeywordResult(emoji, null));
-            MediaDataController.getInstance(currentAccount).fillWithAnimatedEmoji(standard, 15, false, false, false, () -> {
+            MediaDataController.getInstance(currentAccount).fillWithAnimatedEmoji(standard, 15, false, false, false, emoji, runCount, () -> {
                 if (id == lastQueryId) {
                     lastQuery = emoji;
                     lastQueryType = 2;
@@ -724,7 +744,8 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
         if (editable == null || start < 0 || end < 0 || start > editable.length() || end > editable.length()) {
             return;
         }
-        if (arrowToSpan != null) {
+        boolean hadArrowSpan = arrowToSpan != null;
+        if (hadArrowSpan) {
             if (enterView.getFieldText() instanceof Spannable) {
                 ((Spannable) enterView.getFieldText()).removeSpan(arrowToSpan);
             }
@@ -733,6 +754,26 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
         String fromString = editable.toString();
         String replacing = fromString.substring(start, end);
         int replacingLength = replacing.length();
+        if (hadArrowSpan && stackedRunCount > 1 && stackedRunStart >= 0 && stackedRunEnd == end && stackedRunStart < start) {
+            // SilentGram: a run of N identical plain emojis is replaced by ONE
+            // premium from the Nth imported pack (not one copy per plain emoji).
+            CharSequence emoji = makeEmoji(emojiSource);
+            if (emoji != null) {
+                AnimatedEmojiSpan[] animatedEmojiSpans = editable.getSpans(stackedRunStart, stackedRunEnd, AnimatedEmojiSpan.class);
+                if (animatedEmojiSpans == null || animatedEmojiSpans.length == 0) {
+                    Emoji.EmojiSpan[] emojiSpans = editable.getSpans(stackedRunStart, stackedRunEnd, Emoji.EmojiSpan.class);
+                    if (emojiSpans != null) {
+                        for (int j = 0; j < emojiSpans.length; ++j) {
+                            editable.removeSpan(emojiSpans[j]);
+                        }
+                    }
+                    editable.replace(stackedRunStart, stackedRunEnd, "");
+                    editable.insert(stackedRunStart, emoji);
+                }
+            }
+            stackedRunCount = 0;
+            stackedRunStart = stackedRunEnd = -1;
+        } else {
         for (int i = end - replacingLength; i >= 0; i -= replacingLength) {
             if (fromString.substring(i, i + replacingLength).equals(replacing)) {
                 CharSequence emoji = makeEmoji(emojiSource);
@@ -755,6 +796,7 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
             } else {
                 break;
             }
+        }
         }
         try {
             performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
@@ -780,6 +822,12 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
     private Emoji.EmojiSpan arrowToSpan;
     private float lastSpanY;
     private Integer arrowToStart, arrowToEnd;
+    // SilentGram: stacked premium-emoji run — typing N identical plain emojis
+    // selects the Nth imported pack's premium; tapping it replaces the whole
+    // run with that single premium.
+    private int stackedRunCount;
+    private int stackedRunStart = -1;
+    private int stackedRunEnd = -1;
     private float arrowX;
     private AnimatedFloat arrowXAnimated;
 

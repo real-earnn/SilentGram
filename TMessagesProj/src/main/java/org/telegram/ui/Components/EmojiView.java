@@ -8447,6 +8447,20 @@ public class EmojiView extends FrameLayout implements
             MediaDataController mediaDataController = MediaDataController.getInstance(currentAccount);
             if (updateEmojipacks || frozenEmojiPacks == null) {
                 frozenEmojiPacks = new ArrayList<>(mediaDataController.getStickerSets(MediaDataController.TYPE_EMOJIPACKS));
+                // SilentGram: newest imported emoji packs first (the last-added
+                // pack's premium shows on the first page). Sorted before the
+                // favorites sort below, which is stable, so favorites stay
+                // first and recency holds inside each group.
+                java.util.ArrayList<String> importOrder = org.telegram.messenger.SilentPackOrder.getOrderSynced(frozenEmojiPacks);
+                if (!importOrder.isEmpty()) {
+                    java.util.Collections.sort(frozenEmojiPacks, (o1, o2) -> {
+                        int i1 = o1 != null && o1.set != null ? importOrder.indexOf(o1.set.short_name) : -1;
+                        int i2 = o2 != null && o2.set != null ? importOrder.indexOf(o2.set.short_name) : -1;
+                        if (i1 < 0) i1 = Integer.MAX_VALUE;
+                        if (i2 < 0) i2 = Integer.MAX_VALUE;
+                        return Integer.compare(i2, i1);
+                    });
+                }
                 // SilentGram: favorited emoji packs first.
                 java.util.HashSet<String> favPacks = org.telegram.messenger.SilentPackFavorites.getFavorites();
                 if (!favPacks.isEmpty()) {
