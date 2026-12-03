@@ -53,7 +53,7 @@ public class SilentFolderSetup {
             return;
         }
         MessagesController messagesController = AccountInstance.getInstance(account).getMessagesController();
-        if (messagesController == null) {
+        if (messagesController == null || messagesController.isSilentBotAccount()) {
             return;
         }
         // If the account already has folders (beyond the default "All Chats"),

@@ -215,6 +215,10 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
 
     /** SilentGram: show the @silent_gram sponsored suggestion after Archived Chats. */
     private boolean shouldShowSilentSponsored() {
+        // Bots cannot join channels, so never show the @silent_gram channel row on bot accounts.
+        if (MessagesController.getInstance(currentAccount).isSilentBotAccount()) {
+            return false;
+        }
         // Only in the main list (All) and the Channels folder — not in select/forward/archive.
         if (isOnlySelect || folderId != 0) {
             return false;

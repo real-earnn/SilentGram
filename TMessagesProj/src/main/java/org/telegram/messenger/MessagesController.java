@@ -10618,12 +10618,45 @@ public class MessagesController extends BaseController implements NotificationCe
         return folderCreated == null ? 0 : (folderCreated[0] ? 2 : 1);
     }
 
+    /** SilentGram: true when the active logged-in session is a Telegram Bot account. */
+    public boolean isSilentBotAccount() {
+        TLRPC.User me = getUserConfig().getCurrentUser();
+        return me != null && me.bot;
+    }
+
+    /**
+     * SilentGram: Telegram's server forbids messages.getDialogs for bot sessions
+     * (400 BOT_METHOD_INVALID). Mark local dialogs as loaded with
+     * dialogsLoadedTillDate = Integer.MIN_VALUE so incoming/local chats are never
+     * hidden by sortDialogs() and the chat list never stalls on loadingDialogs.
+     */
+    private void finishSilentBotLoadDialogs(int folderId, Runnable onEmptyCallback) {
+        if (folderId == 0) {
+            dialogsLoadedTillDate = Integer.MIN_VALUE;
+        }
+        dialogsLoaded = true;
+        dialogsEndReached.put(folderId, true);
+        serverDialogsEndReached.put(folderId, true);
+        loadingDialogs.put(folderId, false);
+        getUserConfig().setDialogsLoadOffset(folderId, Integer.MAX_VALUE, Integer.MAX_VALUE, 0, 0, 0, 0);
+        getUserConfig().saveConfig(false);
+        sortDialogs(null);
+        getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
+        if (onEmptyCallback != null && getDialogs(folderId).isEmpty()) {
+            onEmptyCallback.run();
+        }
+    }
+
     public void loadDialogs(final int folderId, int offset, int count, boolean fromCache) {
         loadDialogs(folderId, offset, count, fromCache, null);
     }
 
     public void loadDialogs(final int folderId, int offset, int count, boolean fromCache, Runnable onEmptyCallback) {
         if (loadingDialogs.get(folderId) || resetingDialogs) {
+            return;
+        }
+        if (!fromCache && isSilentBotAccount()) {
+            finishSilentBotLoadDialogs(folderId, onEmptyCallback);
             return;
         }
         loadingDialogs.put(folderId, true);
@@ -10714,6 +10747,8 @@ public class MessagesController extends BaseController implements NotificationCe
                     if (onEmptyCallback != null && dialogsRes.dialogs.isEmpty()) {
                         AndroidUtilities.runOnUIThread(onEmptyCallback);
                     }
+                } else if ("BOT_METHOD_INVALID".equals(error.text) || isSilentBotAccount()) {
+                    AndroidUtilities.runOnUIThread(() -> finishSilentBotLoadDialogs(folderId, onEmptyCallback));
                 }
             });
         }
@@ -11726,7 +11761,9 @@ public class MessagesController extends BaseController implements NotificationCe
 
             TLRPC.Message lastMessageFinal = lastMessage;
             AndroidUtilities.runOnUIThread(() -> {
-                if (lastMessageFinal != null) {
+                if (isSilentBotAccount()) {
+                    dialogsLoadedTillDate = Integer.MIN_VALUE;
+                } else if (lastMessageFinal != null) {
                     dialogsLoadedTillDate = Math.min(dialogsLoadedTillDate, lastMessageFinal.date);
                 } else {
                     dialogsLoadedTillDate = Integer.MIN_VALUE;
@@ -20540,7 +20577,7 @@ public class MessagesController extends BaseController implements NotificationCe
                         scheduleCoalescedSortDialogs(true);
                     }
                 } else if (mid > 0) {
-                    if (!DialogObject.isEncryptedDialog(dialogId)) {
+                    if (!DialogObject.isEncryptedDialog(dialogId) && !isSilentBotAccount()) {
                         loadUnknownDialog(getInputPeer(dialogId), 0);
                     }
                 }
@@ -20985,7 +21022,7 @@ public class MessagesController extends BaseController implements NotificationCe
                         }
                     }
                     if (maxDate > Integer.MIN_VALUE) {
-                        if (maxDate < dialogsLoadedTillDate) {
+                        if (!isSilentBotAccount() && maxDate < dialogsLoadedTillDate) {
                             continue;
                         }
                     }

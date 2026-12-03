@@ -1998,6 +1998,10 @@ public class SilentProxyManager {
                 // think we are online, which suppresses push notifications.
                 return;
             }
+            if (!force && org.telegram.messenger.voip.VoIPService.getSharedInstance() != null) {
+                // Do not burst proxy probes or reset MTProto proxy settings during an active call.
+                return;
+            }
             SharedConfig.ProxyInfo current = SharedConfig.currentProxy;
             if (current == null) {
                 // Nothing connected yet — the startup fetch owns the
