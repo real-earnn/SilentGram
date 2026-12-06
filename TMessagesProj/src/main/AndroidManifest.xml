@@ -111,7 +111,7 @@
         android:enableOnBackInvokedCallback="true"
     >
         <!-- SilentGram: production AdMob App ID (paired with USE_TEST_ADS=false in SilentAdsManager). -->
-        <meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="ca-app-pub-1963262096178695~6236657040" />
+        <meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="ca-app-pub-9352455585484707~4174193388" />
         <!-- SilentGram v2.0.29: disable the AdMob Native Validator popup (developers.google.com/admob/android/native/validator — "Native Validator appears only on test ads and is enabled by default"; the SDK's own overlay popup next to the ad). "No implementation issues found" on 2.0.28 meant our implementation PASSED validation — this only hides the popup. Test ads only; never shown on live ads. -->
         <meta-data android:name="com.google.android.gms.ads.flag.NATIVE_AD_DEBUGGER_ENABLED" android:value="false" />
 

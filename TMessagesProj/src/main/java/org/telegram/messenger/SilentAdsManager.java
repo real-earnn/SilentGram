@@ -47,11 +47,11 @@ import java.util.Locale;
 public class SilentAdsManager {
 
     /** AdMob App ID (app "SilentGram"). Also in AndroidManifest.xml. */
-    public static final String APP_ID = "ca-app-pub-1963262096178695~6236657040";
+    public static final String APP_ID = "ca-app-pub-9352455585484707~4174193388";
     /** Google's official demo App ID (developers.google.com/admob/android/test-ads). */
     public static final String TEST_APP_ID = "ca-app-pub-3940256099942544~3347511713";
     /** Native Advanced ad unit ID (ad unit "My"). */
-    public static final String NATIVE_AD_UNIT_ID = "ca-app-pub-1963262096178695/2858976825";
+    public static final String NATIVE_AD_UNIT_ID = "ca-app-pub-9352455585484707/6716596246";
     /** Google's official demo Native ad unit (developers.google.com/admob/android/test-ads). */
     public static final String TEST_NATIVE_AD_UNIT_ID = "ca-app-pub-3940256099942544/2247696110";
 
