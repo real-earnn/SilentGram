@@ -534,7 +534,7 @@ public class SilentVoiceTranscribe {
             conn.setReadTimeout(GROQ_READ_TIMEOUT_MS);
             conn.setDoOutput(true);
             conn.setRequestMethod("POST");
-            conn.setRequestProperty("User-Agent", "SilentGram");
+            SilentDeviceIdentity.applyHeaders(conn);
             conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
             conn.setChunkedStreamingMode(0);
             try (OutputStream out = conn.getOutputStream()) {

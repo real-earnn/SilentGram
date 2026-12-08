@@ -80,7 +80,7 @@ public class SilentConfig {
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(10000);
             conn.setRequestMethod("GET");
-            conn.setRequestProperty("User-Agent", "SilentGram");
+            SilentDeviceIdentity.applyHeaders(conn);
             if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
                 return;
             }

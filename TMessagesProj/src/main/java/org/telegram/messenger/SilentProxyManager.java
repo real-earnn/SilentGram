@@ -775,7 +775,7 @@ public class SilentProxyManager {
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(15000);
             conn.setRequestMethod("GET");
-            conn.setRequestProperty("User-Agent", "SilentGram");
+            SilentDeviceIdentity.applyHeaders(conn);
             if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
                 return null;
             }
