@@ -21,6 +21,7 @@
 #include <string>
 #include <cinttypes>
 #include "ConnectionsManager.h"
+#include "EngineHost.h"
 #include "DownloadRequestBudget.h"
 #include "FileLog.h"
 #include "EventObject.h"
