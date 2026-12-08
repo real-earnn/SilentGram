@@ -3615,7 +3615,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 					}
 					broadcastUnknownParticipants(taskPtr, unknown);
 				});
-			}, conference != null, type == CAPTURE_DEVICE_SCREEN ? CallAudioDevice.MODE_LEGACY : CallAudioDevice.getMode(currentAccount), GroupCallEngine.isReference(currentAccount),
+			}, conference != null, groupCall != null && groupCall.call != null && groupCall.call.rtmp_stream ? CallAudioDevice.getMediaMode() : CallAudioDevice.getMode(currentAccount), GroupCallEngine.isReference(currentAccount),
 				type == CAPTURE_DEVICE_SCREEN ? OpusDred.GroupSettings.NONE : OpusDred.forGroupCall(currentAccount),
 				new Instance.Proxy(SILENT_CALL_RELAY_HOST, SILENT_CALL_RELAY_PORT, SILENT_CALL_RELAY_USER, SILENT_CALL_RELAY_PASSWORD));
 			tgVoip[type].setOnStateUpdatedListener((state, inTransition) -> updateConnectionState(type, state, inTransition));
