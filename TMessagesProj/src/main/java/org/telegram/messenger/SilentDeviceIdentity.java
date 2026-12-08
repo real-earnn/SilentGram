@@ -132,7 +132,7 @@ public final class SilentDeviceIdentity {
             }
             String deviceId = getDeviceId();
             String verName = BuildVars.BUILD_VERSION_STRING;
-            String verCode = String.valueOf(BuildVars.BUILD_VERSION);
+            String verCode = "0";
             Context ctx = ApplicationLoader.applicationContext;
             if (ctx != null) {
                 try {
