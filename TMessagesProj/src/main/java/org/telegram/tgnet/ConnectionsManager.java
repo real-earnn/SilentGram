@@ -730,6 +730,9 @@ public class ConnectionsManager extends BaseController {
             packageId = "";
         }
 
+        // Debug menu, private builds: the account's sessions run on the Rust MTProto engine (jni/tgnet/EngineHost.h).
+        // Read at each account's first init, so a change takes effect after a restart.
+        native_setRustEngine(BuildVars.DEBUG_PRIVATE_VERSION && org.telegram.utils.settings.SharedSettings.mtprotoRustEngine.get());
         native_init(currentAccount, version, layer, apiId, deviceModel, systemVersion, appVersion, langCode, systemLangCode, configPath, logPath, regId, cFingerprint, installer, packageId, timezoneOffset, userId, userPremium, enablePushConnection, ApplicationLoader.isNetworkOnline(), ApplicationLoader.getCurrentNetworkType(), SharedConfig.measureDevicePerformanceClass());
         checkConnection();
     }
