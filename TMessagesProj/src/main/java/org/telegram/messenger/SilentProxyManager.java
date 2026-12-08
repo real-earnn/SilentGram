@@ -1984,6 +1984,50 @@ public class SilentProxyManager {
         }, "silent-proxy-watcher").start();
     }
 
+    private static final long TRANSFER_START_SWITCH_COOLDOWN_MS = 7_000L;
+    private static volatile long lastTransferProgressMs;
+
+    /** Called whenever any upload part or download chunk confirms real progress. */
+    public static void noteTransferProgress() {
+        lastTransferProgressMs = android.os.SystemClock.elapsedRealtime();
+    }
+
+    /**
+     * SilentGram: called when a download (photo/voice/file) or upload has received/sent
+     * ZERO chunks for 5 seconds after starting. Immediately switches to the next
+     * lowest-ping healthy proxy WITHOUT cancelling in-flight MTProto requests.
+     */
+    public static void onTransferStartStalled(String kind) {
+        try {
+            if (ForegroundDetector.getInstance().isBackground()) {
+                return;
+            }
+            if (org.telegram.messenger.voip.VoIPService.getSharedInstance() != null) {
+                return;
+            }
+            long elapsedNow = android.os.SystemClock.elapsedRealtime();
+            if (lastTransferProgressMs > 0 && elapsedNow - lastTransferProgressMs < 4_000L) {
+                // Another transfer just got chunks on this proxy — proxy itself is alive.
+                return;
+            }
+            long now = System.currentTimeMillis();
+            if (now - lastWatchdogSwitchMs < TRANSFER_START_SWITCH_COOLDOWN_MS) {
+                return;
+            }
+            SharedConfig.ProxyInfo current = SharedConfig.currentProxy;
+            boolean markBad = current == null || !isOwnProxy(current);
+            FileLog.d("SilentProxy: 5s start-stall on " + kind + " — switching to next lowest-ping proxy");
+            boolean switched = switchToNextProxy(markBad);
+            if (!switched && (current == null || !isOwnProxy(current))) {
+                lastWatchdogSwitchMs = now;
+                enableProxy(ownProxyInfo(), -1);
+                FileLog.d("SilentProxy: 5s start-stall fallback to own proxy");
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+
     /** One watcher round (forced — called from Refresh / stall rescue). */
     private static void runWatcherRound() {
         runWatcherRound(true);
@@ -1998,8 +2042,13 @@ public class SilentProxyManager {
                 // think we are online, which suppresses push notifications.
                 return;
             }
-            if (!force && (org.telegram.messenger.voip.VoIPService.getSharedInstance() != null || FileLoader.hasAnyActiveUpload())) {
-                // Do not burst proxy probes or reset MTProto proxy settings during an active call or upload.
+            if (!force && org.telegram.messenger.voip.VoIPService.getSharedInstance() != null) {
+                // Do not burst proxy probes or reset MTProto proxy settings during an active call.
+                return;
+            }
+            if (!force && lastTransferProgressMs > 0
+                    && android.os.SystemClock.elapsedRealtime() - lastTransferProgressMs < 5_000L) {
+                // An upload/download is actively streaming chunks on this proxy right now.
                 return;
             }
             SharedConfig.ProxyInfo current = SharedConfig.currentProxy;

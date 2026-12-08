@@ -21126,8 +21126,8 @@ public class MessagesController extends BaseController implements NotificationCe
                     } catch (Exception e) {
                         FileLog.e(e);
                     }
+                    maybeSaveFilterCache(sortingDialogFilter, dialogs);
                 }
-                maybeSaveFilterCache(sortingDialogFilter, dialogs);
             }
         } finally {
             silentUsePrecomputedSortFields = false;

@@ -114,11 +114,45 @@ public class FileUploadOperation {
         delegate = fileUploadOperationDelegate;
     }
 
+    // SilentGram: if an upload fails to confirm even a single chunk within 5s of starting,
+    // ask SilentProxyManager to switch to the next lowest-ping proxy WITHOUT cancelling
+    // or failing any upload requests (MTProto holds & resumes them on the new proxy).
+    private static final long SILENT_UPLOAD_START_STALL_MS = 5_000L;
+    private static final long SILENT_UPLOAD_START_RETRY_MS = 8_000L;
+    private boolean silentFirstPartUploaded;
+    private Runnable silentStartStallRunnable;
+
+    private void silentScheduleStartStallCheck(long delayMs) {
+        silentCancelStartStallCheck();
+        if (state != 1 || silentFirstPartUploaded) {
+            return;
+        }
+        silentStartStallRunnable = () -> {
+            silentStartStallRunnable = null;
+            if (state != 1 || silentFirstPartUploaded) {
+                return;
+            }
+            SilentProxyManager.onTransferStartStalled("upload");
+            if (state == 1 && !silentFirstPartUploaded) {
+                silentScheduleStartStallCheck(SILENT_UPLOAD_START_RETRY_MS);
+            }
+        };
+        Utilities.stageQueue.postRunnable(silentStartStallRunnable, delayMs);
+    }
+
+    private void silentCancelStartStallCheck() {
+        if (silentStartStallRunnable != null) {
+            Utilities.stageQueue.cancelRunnable(silentStartStallRunnable);
+            silentStartStallRunnable = null;
+        }
+    }
+
     public void start() {
         if (state != 0) {
             return;
         }
         state = 1;
+        silentFirstPartUploaded = false;
         AutoDeleteMediaTask.lockFile(uploadingFilePath);
         Utilities.stageQueue.postRunnable(() -> {
             preferences = ApplicationLoader.applicationContext.getSharedPreferences("uploadinfo", Activity.MODE_PRIVATE);
@@ -130,6 +164,7 @@ public class FileUploadOperation {
                 startUploadRequest();
             }
             startUploadRequests();
+            silentScheduleStartStallCheck(SILENT_UPLOAD_START_STALL_MS);
         });
     }
 
@@ -191,6 +226,7 @@ public class FileUploadOperation {
         }
         state = 2;
         Utilities.stageQueue.postRunnable(() -> {
+            silentCancelStartStallCheck();
             for (int a = 0; a < requestTokens.size(); a++) {
                 ConnectionsManager.getInstance(currentAccount).cancelRequest(requestTokens.valueAt(a), true);
             }
@@ -201,6 +237,7 @@ public class FileUploadOperation {
     }
 
     private void cleanup() {
+        silentCancelStartStallCheck();
         if (preferences == null) {
             preferences = ApplicationLoader.applicationContext.getSharedPreferences("uploadinfo", Activity.MODE_PRIVATE);
         }
@@ -610,6 +647,9 @@ public class FileUploadOperation {
                 if (state != 1) {
                     return;
                 }
+                silentFirstPartUploaded = true;
+                silentCancelStartStallCheck();
+                SilentProxyManager.noteTransferProgress();
                 uploadedBytesCount += currentRequestBytes;
                 long size;
                 if (estimatedSize != 0) {

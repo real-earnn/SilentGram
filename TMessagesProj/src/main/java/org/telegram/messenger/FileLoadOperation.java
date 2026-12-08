@@ -1907,6 +1907,12 @@ public class FileLoadOperation {
         requestInfos.remove(requestInfo);
         AndroidUtilities.runOnUIThread(() -> uiRequestTokens.remove((Integer) requestToken));
         if (error == null) {
+            silentFirstChunkReceived = true;
+            if (silentStartStallRunnable != null) {
+                Utilities.stageQueue.cancelRunnable(silentStartStallRunnable);
+                silentStartStallRunnable = null;
+            }
+            SilentProxyManager.noteTransferProgress();
             try {
                 if (notLoadedBytesRanges == null && downloadedBytes != requestInfo.offset) {
                     delayRequestInfo(requestInfo);
@@ -2343,11 +2349,35 @@ public class FileLoadOperation {
     private static final long CHUNK_PAYLOAD_TIMEOUT_MS = 20_000L;
     private static final long STALL_WATCHDOG_MS = 15_000L;
 
+    private static final long SILENT_DOWNLOAD_START_STALL_MS = 5_000L;
+    private static final long SILENT_DOWNLOAD_START_RETRY_MS = 8_000L;
     private volatile long silentLastChunkProgressMs;
     private Runnable silentStallWatchdogRunnable;
     private int silentStallRecoveries;
+    private boolean silentFirstChunkReceived;
+    private Runnable silentStartStallRunnable;
+
+    private void silentScheduleStartStallCheck(long delayMs) {
+        if (silentStartStallRunnable != null || state != stateDownloading || paused || silentFirstChunkReceived) {
+            return;
+        }
+        silentStartStallRunnable = () -> {
+            silentStartStallRunnable = null;
+            if (state != stateDownloading || paused || silentFirstChunkReceived) {
+                return;
+            }
+            // Download (photo/voice/file) received 0 chunks in 5s: switch to next
+            // lowest-ping proxy without cancelling the download request.
+            SilentProxyManager.onTransferStartStalled("download");
+            if (state == stateDownloading && !paused && !silentFirstChunkReceived) {
+                silentScheduleStartStallCheck(SILENT_DOWNLOAD_START_RETRY_MS);
+            }
+        };
+        Utilities.stageQueue.postRunnable(silentStartStallRunnable, delayMs);
+    }
 
     private void silentScheduleStallWatchdog() {
+        silentScheduleStartStallCheck(SILENT_DOWNLOAD_START_STALL_MS);
         if (silentStallWatchdogRunnable != null) {
             return;
         }
@@ -2399,6 +2429,10 @@ public class FileLoadOperation {
     }
 
     private void silentCancelStallWatchdog() {
+        if (silentStartStallRunnable != null) {
+            Utilities.stageQueue.cancelRunnable(silentStartStallRunnable);
+            silentStartStallRunnable = null;
+        }
         if (silentStallWatchdogRunnable != null) {
             Utilities.stageQueue.cancelRunnable(silentStallWatchdogRunnable);
             silentStallWatchdogRunnable = null;
