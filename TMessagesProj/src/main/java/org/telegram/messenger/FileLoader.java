@@ -248,6 +248,17 @@ public class FileLoader extends BaseController {
         return localInstance;
     }
 
+    /** SilentGram: true if any already-initialized account currently has an active file upload. */
+    public static boolean hasAnyActiveUpload() {
+        for (int i = 0; i < Instance.length; i++) {
+            FileLoader loader = Instance[i];
+            if (loader != null && (!loader.uploadOperationPaths.isEmpty() || !loader.uploadOperationPathsEnc.isEmpty())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public FileLoader(int instance) {
         super(instance);
         filePathDatabase = new FilePathDatabase(instance);

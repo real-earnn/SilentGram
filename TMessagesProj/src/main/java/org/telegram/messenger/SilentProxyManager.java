@@ -1998,8 +1998,8 @@ public class SilentProxyManager {
                 // think we are online, which suppresses push notifications.
                 return;
             }
-            if (!force && org.telegram.messenger.voip.VoIPService.getSharedInstance() != null) {
-                // Do not burst proxy probes or reset MTProto proxy settings during an active call.
+            if (!force && (org.telegram.messenger.voip.VoIPService.getSharedInstance() != null || FileLoader.hasAnyActiveUpload())) {
+                // Do not burst proxy probes or reset MTProto proxy settings during an active call or upload.
                 return;
             }
             SharedConfig.ProxyInfo current = SharedConfig.currentProxy;
