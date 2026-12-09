@@ -249,8 +249,15 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
     private boolean translateFolding;
     private final HashSet<String> translateSkipPicked = new HashSet<>();
 
-    // [NEWS-ADS] For you's and Added's ads (feed.getSponsoredMessages, for_you as the tab); search has none.
+    // [NEWS-ADS] For you's and Added's ads (SilentGram AdMob NativeAd, shown to both Premium and free users); search has none.
     private final NewsAds.Queue[] adQueues = new NewsAds.Queue[2];
+    private final Runnable silentAdsPoolListener = () -> {
+        if (destroyed) return;
+        for (int i = 0; i < adQueues.length; i++) {
+            requestAds(i);
+            placeAds(i);
+        }
+    };
 
     @Override public boolean onFragmentCreate() {
         if (!super.onFragmentCreate()) return false;
@@ -259,6 +266,8 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
         getNotificationCenter().addWeakObserver(this, NotificationCenter.newsSettingsUpdated);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.newsFeedRead);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.dialogsNeedReload);
+        org.telegram.messenger.SilentAdsManager.getInstance().addPoolListener(silentAdsPoolListener);
+        org.telegram.messenger.SilentAdsManager.getInstance().ensureLoadedForNews();
         loadArchiveForSources();
         // [NEWS-SETTINGS] the saved settings without loading a feed; News opens on the tab the user left it on
         shownTab = NewsSettings.isOpenAdded(currentAccount) ? 1 : 0;
@@ -640,11 +649,15 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
                     // [NEWS-ADS] An ad stands after the post placeAds put it after.
                     NewsAds.Ad ad = adDesign != NewsAds.DESIGN_OFF && !adsAfter.isEmpty() ? adsAfter.get(readKey(message.messageOwner)) : null;
                     if (ad != null) {
-                        // A card is an island of its own: the post over it draws no divider.
-                        if (adDesign == NewsAds.DESIGN_CARD) items.get(items.size() - 1).hideDivider = true;
-                        UItem adItem = FeedAdCell.Factory.of(ad, adStyle);
-                        if (adDesign == NewsAds.DESIGN_CARD) adItem.hideDivider = true;
-                        items.add(adItem);
+                        if (ad.nativeAd != null) {
+                            items.add(org.telegram.ui.Cells.SilentFeedAdCell.Factory.of(ad, () -> hideAd(ad)));
+                        } else {
+                            // A card is an island of its own: the post over it draws no divider.
+                            if (adDesign == NewsAds.DESIGN_CARD) items.get(items.size() - 1).hideDivider = true;
+                            UItem adItem = FeedAdCell.Factory.of(ad, adStyle);
+                            if (adDesign == NewsAds.DESIGN_CARD) adItem.hideDivider = true;
+                            items.add(adItem);
+                        }
                     }
                 }
                 else {
@@ -2141,6 +2154,13 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
         getNotificationCenter().removeObserver(this, NotificationCenter.newsSettingsUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.newsFeedRead);
         getNotificationCenter().removeObserver(this, NotificationCenter.dialogsNeedReload);
+        org.telegram.messenger.SilentAdsManager.getInstance().removePoolListener(silentAdsPoolListener);
+        for (int i = 0; i < adQueues.length; i++) {
+            if (adQueues[i] != null) {
+                adQueues[i].destroy();
+                adQueues[i] = null;
+            }
+        }
         Bulletin.removeDelegate(this);
         super.onFragmentDestroy();
         for (FeedState state : feeds) {

@@ -35,16 +35,21 @@ public class NewsAds {
 
     private static final String DESIGN_KEY = "news_ads_design", LABEL_KEY = "news_ads_label", LABEL_BOLD_KEY = "news_ads_label_bold", LABEL_DOTS_KEY = "news_ads_label_dots", BUTTON_KEY = "news_ads_button";
 
-    /** A server answer without posts_between: a gap for the ads after the first one. */
-    private static final int DEFAULT_POSTS_BETWEEN = 10;
+    /** First ad after 5 posts, then every 11 posts (plus Telegram's 2-screen gap). */
+    private static final int DEFAULT_FIRST_AFTER_POSTS = 5;
+    private static final int DEFAULT_POSTS_BETWEEN = 11;
 
     private static long nextId = 1;
 
-    /** One sponsored post (a TL_sponsoredMessage) and where the feed put it. */
+    /** One sponsored post in the News feed (SilentGram AdMob NativeAd, never Telegram's own ads). */
     public static class Ad {
-        /** The row's id in the list; local, as the ad's own id is its random_id bytes. */
+        /** The row's id in the list. */
         public final long id;
         public final TLRPC.TL_sponsoredMessage message;
+        /** SilentGram: owned AdMob NativeAd for this News feed slot (destroyed with the queue). */
+        public final com.google.android.gms.ads.nativead.NativeAd nativeAd;
+        /** True on occasional featured slots (1 out of 3) that show a clean media preview if available. */
+        public final boolean featuredLarge;
         public final String name, text, button, url, sponsorInfo, additionalInfo;
         /** Choices under the expanded ad, two per row (a restaurant's menu); null for none. The server sends none. */
         public final String[] inline = null;
@@ -58,12 +63,36 @@ public class NewsAds {
         Ad(TLRPC.TL_sponsoredMessage message) {
             this.id = nextId++;
             this.message = message;
+            this.nativeAd = null;
+            this.featuredLarge = false;
             this.name = message.title != null ? message.title : "";
             this.text = message.message != null ? message.message : "";
             this.button = message.button_text != null ? message.button_text : "";
             this.url = message.url;
             this.sponsorInfo = message.sponsor_info;
             this.additionalInfo = message.additional_info;
+        }
+
+        Ad(com.google.android.gms.ads.nativead.NativeAd nativeAd, boolean featuredLarge) {
+            this.id = nextId++;
+            this.message = null;
+            this.nativeAd = nativeAd;
+            this.featuredLarge = featuredLarge;
+            this.name = nativeAd != null && nativeAd.getHeadline() != null ? nativeAd.getHeadline() : "";
+            this.text = nativeAd != null && nativeAd.getBody() != null ? nativeAd.getBody() : "";
+            this.button = nativeAd != null && nativeAd.getCallToAction() != null ? nativeAd.getCallToAction() : "";
+            this.url = null;
+            this.sponsorInfo = null;
+            this.additionalInfo = null;
+        }
+
+        public void destroy() {
+            if (nativeAd != null) {
+                try {
+                    nativeAd.destroy();
+                } catch (Throwable ignored) {
+                }
+            }
         }
 
         /** The link for Sponsor Info: whole but without http(s)://, its host decoded from punycode. */
@@ -86,9 +115,9 @@ public class NewsAds {
     }
 
     /**
-     * One tab's ads: feed.getSponsoredMessages with the tab's for_you, the ads still to place, the ones placed (in feed
-     * order) and the spacing of the last answer. No ads (sponsoredMessagesEmpty) stops the requests until the feed is
-     * opened again ({@link #newSession}).
+     * One tab's ads in the News feed: backed exclusively by SilentGram's AdMob
+     * NativeAd pool (Telegram's own feed.getSponsoredMessages is never called).
+     * Shown to BOTH Premium and non-Premium users.
      */
     public static class Queue {
         private final int account;
@@ -96,9 +125,8 @@ public class NewsAds {
         public final ArrayList<Ad> pending = new ArrayList<>();
         public final ArrayList<Ad> placed = new ArrayList<>();
         /** Posts before the first ad, and between the ads after it. */
-        public int firstAfterPosts = 1, postsBetween = DEFAULT_POSTS_BETWEEN;
-        private boolean loading, exhausted, spacingSet;
-        private int requestId = -1;
+        public int firstAfterPosts = DEFAULT_FIRST_AFTER_POSTS, postsBetween = DEFAULT_POSTS_BETWEEN;
+        private int nextSlotIndex;
 
         public Queue(int account, boolean forYou) {
             this.account = account;
@@ -106,69 +134,77 @@ public class NewsAds {
         }
 
         public boolean isLoading() {
-            return loading;
+            return false;
         }
 
         public Ad lastPlaced() {
             return placed.isEmpty() ? null : placed.get(placed.size() - 1);
         }
 
-        /** Asks for more ads, unless some wait, a request runs or the server had none this session. */
+        /** Pulls ready AdMob native ads from SilentAdsManager (works for Premium & free users). */
         public void load(int classGuid, Runnable onLoaded) {
-            if (loading || exhausted || !pending.isEmpty()) return;
-            loading = true;
-            TL_feed.TL_feed_getSponsoredMessages req = new TL_feed.TL_feed_getSponsoredMessages();
-            req.for_you = forYou;
-            ConnectionsManager connections = ConnectionsManager.getInstance(account);
-            requestId = connections.sendRequestTyped(req, AndroidUtilities::runOnUIThread, (res, error) -> {
-                requestId = -1;
-                loading = false;
-                if (!(res instanceof TLRPC.TL_messages_sponsoredMessages) || res.messages.isEmpty()) {
-                    // No ads (or an error): nothing more this session.
-                    exhausted = true;
-                    return;
+            if (!pending.isEmpty()) {
+                return;
+            }
+            org.telegram.messenger.SilentAdsManager manager = org.telegram.messenger.SilentAdsManager.getInstance();
+            int added = 0;
+            while (pending.size() < 2) {
+                com.google.android.gms.ads.nativead.NativeAd nativeAd = manager.takeAdForNews();
+                if (nativeAd == null) {
+                    break;
                 }
-                MessagesController.getInstance(account).putUsers(res.users, false);
-                MessagesController.getInstance(account).putChats(res.chats, false);
-                int between = TLObject.hasFlag(res.flags, TLObject.FLAG_0) && res.posts_between > 0 ? res.posts_between : DEFAULT_POSTS_BETWEEN;
-                postsBetween = between;
-                // first_after_posts counts from the feed's top: the first answer's is the one that matters.
-                if (!spacingSet) {
-                    spacingSet = true;
-                    firstAfterPosts = Math.max(1, TLObject.hasFlag(res.flags, TLObject.FLAG_3) ? res.first_after_posts : between);
+                // 2 out of 3 ads are sleek compact cards; every 3rd slot (index 2, 5, 8...)
+                // can show a clean featured media preview if the ad includes media.
+                boolean featured = (nextSlotIndex % 3) == 2;
+                nextSlotIndex++;
+                pending.add(new Ad(nativeAd, featured));
+                added++;
+            }
+            if (added > 0) {
+                if (onLoaded != null) {
+                    onLoaded.run();
                 }
-                for (TLRPC.TL_sponsoredMessage message : res.messages) {
-                    if (message != null) pending.add(new Ad(message));
-                }
-                if (onLoaded != null) onLoaded.run();
-            });
-            if (classGuid != 0) connections.bindRequestToGuid(requestId, classGuid);
+            } else {
+                // Warm up / refill the AdMob pool; NewsActivity's pool listener will re-trigger placement.
+                manager.ensureLoadedForNews();
+            }
         }
 
-        /** The feed opened again: the server is asked anew even if it had no ads. */
+        /** The feed opened again. */
         public void newSession() {
-            exhausted = false;
+            org.telegram.messenger.SilentAdsManager.getInstance().ensureLoadedForNews();
         }
 
-        /** The feed was loaded anew from its top: the placed ads go with its old posts; the waiting ones stay. */
+        /** The feed was loaded anew from its top: destroy old placed NativeAds cleanly. */
         public void clearPlacements() {
+            for (int i = 0; i < placed.size(); i++) {
+                placed.get(i).destroy();
+            }
             placed.clear();
+            nextSlotIndex = 0;
+        }
+
+        /** Destroy all owned NativeAds when NewsActivity is destroyed. */
+        public void destroy() {
+            for (int i = 0; i < placed.size(); i++) {
+                placed.get(i).destroy();
+            }
+            placed.clear();
+            for (int i = 0; i < pending.size(); i++) {
+                pending.get(i).destroy();
+            }
+            pending.clear();
         }
 
         public void markViewed(Ad ad) {
-            if (ad == null || ad.viewed) return;
-            ad.viewed = true;
-            TLRPC.TL_messages_viewSponsoredMessage req = new TLRPC.TL_messages_viewSponsoredMessage();
-            req.random_id = ad.message.random_id;
-            ConnectionsManager.getInstance(account).sendRequest(req, null);
+            // AdMob NativeAdView handles view/impression tracking automatically.
+            if (ad != null) {
+                ad.viewed = true;
+            }
         }
 
         public void markClicked(Ad ad, boolean media) {
-            if (ad == null) return;
-            TLRPC.TL_messages_clickSponsoredMessage req = new TLRPC.TL_messages_clickSponsoredMessage();
-            req.random_id = ad.message.random_id;
-            req.media = media;
-            ConnectionsManager.getInstance(account).sendRequest(req, null);
+            // AdMob NativeAdView handles click tracking automatically.
         }
     }
 

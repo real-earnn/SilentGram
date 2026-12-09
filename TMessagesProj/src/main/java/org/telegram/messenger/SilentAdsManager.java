@@ -123,9 +123,18 @@ public class SilentAdsManager {
         }
     }
 
-    /** Initialize the Mobile Ads SDK lazily on demand (skipped for Premium users). */
+    /** Initialize the Mobile Ads SDK lazily on demand (skipped for Premium users on channels/bots). */
     public void initialize(Context context) {
-        if (initStarted || context == null || isCurrentUserPremium()) {
+        initializeInternal(context, false);
+    }
+
+    /** Initialize the Mobile Ads SDK for the News feed (shown to both Premium and free users). */
+    public void initializeForNews(Context context) {
+        initializeInternal(context, true);
+    }
+
+    private void initializeInternal(Context context, boolean allowPremium) {
+        if (initStarted || context == null || (!allowPremium && isCurrentUserPremium())) {
             return;
         }
         initStarted = true;
@@ -133,8 +142,8 @@ public class SilentAdsManager {
             Context appContext = context.getApplicationContext() != null ? context.getApplicationContext() : context;
             MobileAds.initialize(appContext, status -> {
                 initialized = true;
-                FileLog.d("SilentAds: MobileAds initialized");
-                ensureLoaded();
+                FileLog.d("SilentAds: MobileAds initialized (allowPremium=" + allowPremium + ")");
+                ensureLoadedInternal(allowPremium);
             });
         } catch (Throwable e) {
             initError = String.valueOf(e.getMessage());
@@ -151,20 +160,32 @@ public class SilentAdsManager {
     }
 
     /**
-     * Take one loaded ad from the pool, or null when the pool is empty.
-     * Taking the last ad triggers a background refill. The caller owns
-     * the returned ad and must destroy() it when done with it.
+     * Take one loaded ad from the pool for Channels/Bots, or null when the pool
+     * is empty or the user is Telegram Premium.
      */
     public synchronized NativeAd takeAd() {
         if (isCurrentUserPremium()) {
             return null;
         }
+        return takeAdInternal(false);
+    }
+
+    /**
+     * Take one loaded ad from the pool for the News feed (shown to ALL users,
+     * both Premium and non-Premium). The caller owns the returned NativeAd and
+     * must destroy() it when done.
+     */
+    public synchronized NativeAd takeAdForNews() {
+        return takeAdInternal(true);
+    }
+
+    private synchronized NativeAd takeAdInternal(boolean allowPremium) {
         NativeAd ad = null;
         if (!pool.isEmpty()) {
             ad = pool.remove(pool.size() - 1);
         }
         if (pool.size() < 2) {
-            ensureLoaded();
+            ensureLoadedInternal(allowPremium);
         }
         return ad;
     }
@@ -174,16 +195,28 @@ public class SilentAdsManager {
     }
 
     private boolean refillScheduled;
+    private boolean refillAllowPremium;
 
-    /** Start a background refill when the pool is low and no load is running.
-     *  Deferred by 1200ms so AdLoader/WebView creation never stalls a channel-open animation. */
+    /** Start a background refill when the pool is low (skipped for Premium on channels/bots). */
     public synchronized void ensureLoaded() {
-        if (isCurrentUserPremium()) {
+        ensureLoadedInternal(false);
+    }
+
+    /** Start a background refill for the News feed (runs for both Premium and free users). */
+    public synchronized void ensureLoadedForNews() {
+        ensureLoadedInternal(true);
+    }
+
+    private synchronized void ensureLoadedInternal(boolean allowPremium) {
+        if (!allowPremium && isCurrentUserPremium()) {
             return;
         }
         if (!initStarted && ApplicationLoader.applicationContext != null) {
-            AndroidUtilities.runOnUIThread(() -> initialize(ApplicationLoader.applicationContext), 1200);
+            AndroidUtilities.runOnUIThread(() -> initializeInternal(ApplicationLoader.applicationContext, allowPremium), 1200);
             return;
+        }
+        if (allowPremium) {
+            refillAllowPremium = true;
         }
         if (!initialized || loadInFlight || refillScheduled || pool.size() >= 2) {
             return;
@@ -197,8 +230,10 @@ public class SilentAdsManager {
     }
 
     private synchronized void executeEnsureLoaded() {
+        boolean allowPremium = refillAllowPremium;
         refillScheduled = false;
-        if (isCurrentUserPremium() || !initialized || loadInFlight || pool.size() >= 2) {
+        refillAllowPremium = false;
+        if ((!allowPremium && isCurrentUserPremium()) || !initialized || loadInFlight || pool.size() >= 2) {
             return;
         }
         if (lastLoadFailedAtMs > 0 && System.currentTimeMillis() - lastLoadFailedAtMs < 30000) {

@@ -6952,7 +6952,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         // Only allow the folder tabs to hide while dragging once the first chat row has
         // reached the status bar, so hiding the folder tabs never exposes an empty top gap.
         final int filterTabsH = (filterTabsView != null && canShowFilterTabsView)
-                ? (dp(36 + 7) + filterTabsView.getUnreadOnlyBannerHeight())
+                ? (dp(36 + 7) + Math.round(filterTabsView.getUnreadOnlyBannerHeight()))
                 : 0;
         final int needed = getMaxScrollYOffset() + ActionBar.getCurrentActionBarHeight() + filterTabsH;
         return silentGetTopScrolledPx(page) >= needed;
