@@ -4530,7 +4530,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                             if (silentScrollBarsHidden) {
                                 setSilentScrollBarsHidden(false);
                             }
-                            if (isSilentInTopArea(viewPage) || !silentLastScrollDown) {
+                            if (!canSilentHideTopHeader(viewPage) || !silentLastScrollDown) {
                                 if (silentTopHeaderHidden) {
                                     setSilentTopHeaderHidden(false);
                                 }
@@ -4552,20 +4552,22 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 @Override
                 public void onScrolled(RecyclerView recyclerView, int dx, int dy) {
                     if (viewPage == viewPages[0] && !searching && (actionBar == null || !actionBar.isActionModeShowed())) {
-                        if (isSilentInTopArea(viewPage)) {
+                        final boolean canHideHeader = canSilentHideTopHeader(viewPage);
+                        final boolean canHideBars = canSilentHideScrollBars(viewPage);
+                        if (!canHideBars && silentScrollBarsHidden) {
+                            setSilentScrollBarsHidden(false);
+                        }
+                        if (!canHideHeader) {
                             silentScrollAccumDy = 0;
                             if (silentTopHeaderHidden) {
                                 setSilentTopHeaderHidden(false);
-                            }
-                            if (silentScrollBarsHidden) {
-                                setSilentScrollBarsHidden(false);
                             }
                         } else if (scrollingManually && dy != 0) {
                             AndroidUtilities.cancelRunOnUIThread(silentScrollBarsRestoreRunnable);
                             silentLastScrollDown = dy > 0;
                             silentScrollAccumDy += Math.abs(dy);
                             if (silentScrollAccumDy > dp(36)) {
-                                if (!silentScrollBarsHidden) {
+                                if (canHideBars && !silentScrollBarsHidden) {
                                     setSilentScrollBarsHidden(true);
                                 }
                                 if (dy > 0 && !silentTopHeaderHidden) {
@@ -6920,26 +6922,40 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private ValueAnimator silentTopHeaderAnimator;
     private final Runnable silentScrollBarsRestoreRunnable = () -> setSilentScrollBarsHidden(false);
 
-    private boolean isSilentInTopArea(ViewPage page) {
+    private int silentGetTopScrolledPx(ViewPage page) {
         if (page == null || page.listView == null || page.layoutManager == null) {
-            return true;
+            return 0;
         }
         if (!page.listView.canScrollVertically(-1)) {
-            return true;
+            return 0;
         }
         final boolean hiddenArchive = hasHiddenArchive() && page.dialogsType == DIALOGS_TYPE_DEFAULT;
         if (hiddenArchive && page.layoutManager.findFirstVisibleItemPosition() == 0) {
-            return true;
+            return 0;
         }
         final int topIndex = hiddenArchive ? 1 : 0;
         final RecyclerView.ViewHolder holder = page.listView.findViewHolderForLayoutPosition(topIndex);
         if (holder != null) {
-            final int visiblePartAfterScroll = page.listView.getPaddingTop() - holder.itemView.getTop();
-            if (visiblePartAfterScroll < getMaxScrollYOffset() - dp(4)) {
-                return true;
-            }
+            return page.listView.getPaddingTop() - holder.itemView.getTop();
         }
-        return false;
+        return Integer.MAX_VALUE;
+    }
+
+    private boolean canSilentHideTopHeader(ViewPage page) {
+        // Only allow the top ActionBar to collapse once the first chat row has scrolled
+        // high enough to sit flush under the collapsed filter tabs (zero empty top gap).
+        final int needed = getMaxScrollYOffset() + ActionBar.getCurrentActionBarHeight();
+        return silentGetTopScrolledPx(page) >= needed;
+    }
+
+    private boolean canSilentHideScrollBars(ViewPage page) {
+        // Only allow the folder tabs to hide while dragging once the first chat row has
+        // reached the status bar, so hiding the folder tabs never exposes an empty top gap.
+        final int filterTabsH = (filterTabsView != null && canShowFilterTabsView)
+                ? (dp(36 + 7) + filterTabsView.getUnreadOnlyBannerHeight())
+                : 0;
+        final int needed = getMaxScrollYOffset() + ActionBar.getCurrentActionBarHeight() + filterTabsH;
+        return silentGetTopScrolledPx(page) >= needed;
     }
 
     private void setSilentTopHeaderHidden(boolean hidden) {
@@ -7042,10 +7058,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         if (filterTabsView.getVisibility() != desiredVis) {
             filterTabsView.setVisibility(desiredVis);
         }
-        if (Math.abs(baseFactor - silentLastBaseFilterFactor) > 0.001f) {
-            silentLastBaseFilterFactor = baseFactor;
-            updateContextViewPosition();
-        }
+        silentLastBaseFilterFactor = baseFactor;
+        updateContextViewPosition();
     }
 
     private android.content.SharedPreferences silentPrefs() {
@@ -7317,6 +7331,78 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
         // a recreated list (account switch) gets no filters update: the tabs are built here
         updateUnreadOnlyBanner(filterTabsView.getVisibility() == View.VISIBLE);
+        silentEnsureActiveFolderSynced();
+    }
+
+    /**
+     * SilentGram: guarantee that viewPages[0] is displaying the exact folder tab
+     * currently selected in filterTabsView (and that MessagesController.selectedDialogFilter
+     * has not been overwritten by a picker/channel/filter update while away), and fix any
+     * accidental resting hidden-archive offset or stale scrollYOffset that could leave a top gap.
+     */
+    private void silentEnsureActiveFolderSynced() {
+        if (onlySelect || folderId != 0 || communityId != 0 || initialDialogsType != DIALOGS_TYPE_DEFAULT) {
+            return;
+        }
+        if (viewPages == null || viewPages.length == 0 || viewPages[0] == null || startedTracking || tabsAnimationInProgress) {
+            return;
+        }
+        if (filterTabsView != null && filterTabsView.getVisibility() == View.VISIBLE && !filterTabsView.isEmpty()) {
+            ArrayList<MessagesController.DialogFilter> filters = getMessagesController().getDialogFilters();
+            int tabId = filterTabsView.getCurrentTabId();
+            if (filters != null && tabId >= 0 && tabId < filters.size()) {
+                MessagesController.DialogFilter expectedFilter = filters.get(tabId);
+                if (viewPages[0].selectedType != tabId) {
+                    viewPages[0].selectedType = tabId;
+                    viewPages[0].setTranslationX(0);
+                    if (viewPages.length > 1 && viewPages[1] != null) {
+                        viewPages[1].setVisibility(View.GONE);
+                    }
+                    switchToCurrentSelectedMode(false);
+                } else if (expectedFilter.isDefault()) {
+                    if (viewPages[0].dialogsType != initialDialogsType || viewPages[0].dialogsAdapter.getDialogsType() != initialDialogsType) {
+                        viewPages[0].dialogsType = initialDialogsType;
+                        viewPages[0].dialogsAdapter.setDialogsType(initialDialogsType);
+                        viewPages[0].listView.updatePullState();
+                    }
+                } else {
+                    int dt = viewPages[0].dialogsType;
+                    if (dt != 7 && dt != 8) {
+                        dt = (viewPages.length > 1 && viewPages[1] != null && viewPages[1].dialogsType == 7) ? 8 : 7;
+                        viewPages[0].dialogsType = dt;
+                    }
+                    int slot = dt == 8 ? 1 : 0;
+                    MessagesController.DialogFilter activeFilter = getMessagesController().selectedDialogFilter[slot];
+                    if (activeFilter != expectedFilter) {
+                        getMessagesController().selectDialogFilter(expectedFilter, slot);
+                        viewPages[0].dialogsAdapter.setDialogsType(dt);
+                    } else if (viewPages[0].dialogsAdapter.getDialogsType() != dt) {
+                        viewPages[0].dialogsAdapter.setDialogsType(dt);
+                    }
+                }
+            }
+        }
+        // If resting on All Chats with a hidden archive accidentally sitting at position 0,
+        // snap cleanly past it so the invisible archive row never leaves a ~72dp empty gap at the top.
+        if (viewPages[0].dialogsType == DIALOGS_TYPE_DEFAULT
+                && hasHiddenArchive()
+                && viewPages[0].archivePullViewState == ARCHIVE_ITEM_STATE_HIDDEN
+                && viewPages[0].listView != null
+                && viewPages[0].layoutManager != null
+                && viewPages[0].listView.getScrollState() == RecyclerView.SCROLL_STATE_IDLE
+                && viewPages[0].layoutManager.findFirstVisibleItemPosition() == 0) {
+            viewPages[0].layoutManager.scrollToPositionWithOffset(1, (int) scrollYOffset);
+        }
+        invalidateScrollY = true;
+        if (silentScrollBarsHidden && !canSilentHideScrollBars(viewPages[0])) {
+            setSilentScrollBarsHidden(false);
+        }
+        if (silentTopHeaderHidden && !canSilentHideTopHeader(viewPages[0])) {
+            setSilentTopHeaderHidden(false);
+        }
+        if (fragmentView != null) {
+            fragmentView.invalidate();
+        }
     }
 
     @Override
@@ -7432,6 +7518,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             blurredView.setVisibility(View.GONE);
             blurredView.setBackground(null);
         }
+        silentEnsureActiveFolderSynced();
         if (viewPages != null) {
             for (int a = 0; a < viewPages.length; a++) {
                 viewPages[a].dialogsAdapter.notifyDataSetChanged();
