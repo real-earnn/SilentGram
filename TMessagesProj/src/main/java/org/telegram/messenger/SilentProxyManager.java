@@ -1746,11 +1746,24 @@ public class SilentProxyManager {
         return false;
     }
 
+    /** Returns true if any account slot is currently in Test Server mode (used to suppress stray -444 proxy alerts during backend transitions). */
+    public static boolean hasAnyTestBackendSlot() {
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            if (isAccountInTestBackendMode(a)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static void setTestBackendDirectMode(boolean direct) {
         setTestBackendDirectMode(direct, UserConfig.selectedAccount);
     }
 
-    /** Disable MTProxy for the specific account slot logging into Telegram's official Test Server (+99966...). */
+    /**
+     * Disable MTProxy for the specific account slot logging into Telegram's official Test Server (+99966...),
+     * and immediately restore MTProxy when leaving Test Server mode (real number typed or Back pressed).
+     */
     public static void setTestBackendDirectMode(boolean direct, int account) {
         if (account >= 0 && account < UserConfig.MAX_ACCOUNT_COUNT) {
             testBackendAccounts[account] = direct;
@@ -1777,6 +1790,32 @@ public class SilentProxyManager {
             } catch (Throwable e) {
                 FileLog.e(e);
             }
+        } else {
+            restoreProxyAfterTestBackend(account);
+            // Re-run once after switchBackend(false)'s async native task finishes on tgnet's thread.
+            AndroidUtilities.runOnUIThread(() -> {
+                if (account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT || !testBackendAccounts[account]) {
+                    restoreProxyAfterTestBackend(account);
+                }
+            }, 250);
+        }
+    }
+
+    private static void restoreProxyAfterTestBackend(int account) {
+        try {
+            SharedConfig.ProxyInfo cur = SharedConfig.currentProxy;
+            if (cur != null && cur.settings != null && cur.settings.isValid()) {
+                if (!SharedConfig.isProxyEnabled()) {
+                    enableProxy(cur, Math.max(0, currentLatencyMs.get()));
+                } else {
+                    ConnectionsManager.setProxySettings(true, cur.settings);
+                }
+            } else if (!SharedConfig.isProxyEnabled()) {
+                refreshAsync();
+            }
+            FileLog.d("SilentProxy: restored MTProxy after leaving Test Server on account " + account);
+        } catch (Throwable e) {
+            FileLog.e(e);
         }
     }
 

@@ -969,6 +969,10 @@ public class ConnectionsManager extends BaseController {
     }
 
     public static void onProxyError() {
+        if (org.telegram.messenger.SilentProxyManager.hasAnyTestBackendSlot()) {
+            FileLog.d("SilentProxy: ignoring -444 onProxyError while Test Server slot is active");
+            return;
+        }
         AndroidUtilities.runOnUIThread(() -> NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.needShowAlert, 3));
     }
 

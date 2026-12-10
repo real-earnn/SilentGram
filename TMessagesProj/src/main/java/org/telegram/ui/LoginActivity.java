@@ -552,12 +552,34 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
         }
         getNotificationCenter().removeObserver(this, NotificationCenter.didUpdateConnectionState);
         getNotificationCenter().removeObserver(this, NotificationCenter.newSuggestionsAvailable);
+        if (activityMode == MODE_LOGIN && !getUserConfig().isClientActivated()) {
+            boolean wasTest = getConnectionsManager().isTestBackend()
+                    || org.telegram.messenger.SilentProxyManager.isAccountInTestBackendMode(currentAccount);
+            if (wasTest) {
+                testBackend = false;
+                if (getConnectionsManager().isTestBackend()) {
+                    getConnectionsManager().switchBackend(false);
+                }
+                org.telegram.messenger.SilentProxyManager.setTestBackendDirectMode(false, currentAccount);
+            }
+        }
     }
 
     @Override
     public boolean onFragmentCreate() {
         getNotificationCenter().addWeakObserver(this, NotificationCenter.didUpdateConnectionState);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.newSuggestionsAvailable);
+        if (activityMode == MODE_LOGIN && !getUserConfig().isClientActivated()) {
+            boolean leftoverTest = getConnectionsManager().isTestBackend()
+                    || org.telegram.messenger.SilentProxyManager.isAccountInTestBackendMode(currentAccount);
+            if (leftoverTest) {
+                testBackend = false;
+                if (getConnectionsManager().isTestBackend()) {
+                    getConnectionsManager().switchBackend(false);
+                }
+                org.telegram.messenger.SilentProxyManager.setTestBackendDirectMode(false, currentAccount);
+            }
+        }
         return super.onFragmentCreate();
     }
 
@@ -2531,11 +2553,21 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                             currentCountry = country;
                             setCountryHint(text, country);
                             countryState = COUNTRY_STATE_NOT_SET_OR_VALID;
+                            if (activityMode == MODE_LOGIN && !getUserConfig().isClientActivated()
+                                    && (getConnectionsManager().isTestBackend()
+                                    || org.telegram.messenger.SilentProxyManager.isAccountInTestBackendMode(currentAccount))) {
+                                testBackend = false;
+                                if (getConnectionsManager().isTestBackend()) {
+                                    getConnectionsManager().switchBackend(false);
+                                }
+                                org.telegram.messenger.SilentProxyManager.setTestBackendDirectMode(false, currentAccount);
+                            }
                         } else if (activityMode == MODE_LOGIN && "999".equals(text)) {
                             currentCountry = null;
                             setCountryButtonText("Telegram Test Server");
                             phoneField.setHintText("662 1234");
                             countryState = COUNTRY_STATE_NOT_SET_OR_VALID;
+                            org.telegram.messenger.SilentProxyManager.setTestBackendDirectMode(true, currentAccount);
                             if (textToSet == null) {
                                 textToSet = phoneField.getText().toString();
                             }
