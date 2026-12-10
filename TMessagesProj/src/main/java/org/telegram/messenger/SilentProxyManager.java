@@ -1696,8 +1696,61 @@ public class SilentProxyManager {
         return result.get();
     }
 
+    private static volatile boolean testBackendDirectMode;
+
+    /**
+     * Returns true if Telegram's official Test Server is active (either explicitly
+     * during +99966... test login or persisted on any active account). Production
+     * MTProxy servers only map production DCs (1-5) and reject Test DCs (10001-10005),
+     * so Test Server sessions must connect directly without MTProxy.
+     */
+    public static boolean isAnyAccountUsingTestBackend() {
+        if (testBackendDirectMode) {
+            return true;
+        }
+        try {
+            int selected = UserConfig.selectedAccount;
+            if (selected >= 0 && selected < UserConfig.MAX_ACCOUNT_COUNT
+                    && ConnectionsManager.getInstance(selected).isTestBackend()) {
+                return true;
+            }
+            for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                if (UserConfig.getInstance(a).isClientActivated()
+                        && ConnectionsManager.getInstance(a).isTestBackend()) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** Temporarily disable MTProxy while logging into Telegram's official Test Server (+99966...). */
+    public static void setTestBackendDirectMode(boolean direct) {
+        testBackendDirectMode = direct;
+        if (direct) {
+            try {
+                SharedPreferences preferences = MessagesController.getGlobalMainSettings();
+                preferences.edit().putBoolean("proxy_enabled", false).apply();
+                ConnectionsManager.setProxySettings(false, null);
+                int selected = UserConfig.selectedAccount;
+                if (selected >= 0 && selected < UserConfig.MAX_ACCOUNT_COUNT) {
+                    ConnectionsManager.native_setProxySettings(selected, "", 1080, "", "", "");
+                }
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
+                FileLog.d("SilentProxy: disabled MTProxy for Telegram Test Server direct mode");
+            } catch (Throwable e) {
+                FileLog.e(e);
+            }
+        }
+    }
+
     /** Make the given proxy the active one and push it to the connection layer. */
     private static void enableProxy(SharedConfig.ProxyInfo info, long latencyMs) {
+        if (isAnyAccountUsingTestBackend()) {
+            FileLog.d("SilentProxy: skipping MTProxy while Telegram Test Server is active");
+            return;
+        }
         SharedConfig.ProxyInfo prev = SharedConfig.currentProxy;
         lastSwitchFromKey = prev == null ? null : proxyKey(prev);
         lastSwitchToKey = info == null ? null : proxyKey(info);
