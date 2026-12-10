@@ -256,7 +256,9 @@ jobs:
           retention-days: 30
 
       - name: Upload AAB to Play internal track
+        id: play_upload
         if: github.ref == 'refs/heads/master'
+        continue-on-error: true
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
@@ -264,6 +266,18 @@ jobs:
           releaseFiles: /tmp/SilentGram-release.aab
           track: internal
           status: completed
+          changesNotSentForReview: false
+
+      - name: Upload AAB to Play internal track (changesNotSentForReview fallback)
+        if: github.ref == 'refs/heads/master' && steps.play_upload.outcome == 'failure'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.silentgram.org
+          releaseFiles: /tmp/SilentGram-release.aab
+          track: internal
+          status: completed
+          changesNotSentForReview: true
 
       # Bump the version for the NEXT build and commit it back. Pushing with
       # GITHUB_TOKEN does not trigger a new workflow run, so no build loop.
