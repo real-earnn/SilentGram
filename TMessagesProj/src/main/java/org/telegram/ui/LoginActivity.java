@@ -3236,15 +3236,21 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             if (activityMode == MODE_LOGIN) {
                 if (isTelegramTestNumber) {
                     testBackend = true;
-                    org.telegram.messenger.SilentProxyManager.setTestBackendDirectMode(true);
+                    org.telegram.messenger.SilentProxyManager.setTestBackendDirectMode(true, currentAccount);
                     if (!getConnectionsManager().isTestBackend()) {
                         getConnectionsManager().switchBackend(false);
                     }
+                    int testDc = phone.charAt(5) - '0';
+                    if (testDc >= 1 && testDc <= 3) {
+                        getConnectionsManager().setDefaultDatacenterId(testDc);
+                    }
+                    ConnectionsManager.native_setProxySettings(currentAccount, "", 1080, "", "", "");
+                    getConnectionsManager().checkConnection();
                 } else {
                     testBackend = false;
                     if (getConnectionsManager().isTestBackend()) {
                         getConnectionsManager().switchBackend(false);
-                        org.telegram.messenger.SilentProxyManager.setTestBackendDirectMode(false);
+                        org.telegram.messenger.SilentProxyManager.setTestBackendDirectMode(false, currentAccount);
                     }
                 }
                 if (getParentActivity() instanceof LaunchActivity) {

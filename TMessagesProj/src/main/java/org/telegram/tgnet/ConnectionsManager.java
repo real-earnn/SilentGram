@@ -734,6 +734,9 @@ public class ConnectionsManager extends BaseController {
         // Read at each account's first init, so a change takes effect after a restart.
         native_setRustEngine(currentAccount, isMtprotoEngineEnabled(currentAccount));
         native_init(currentAccount, version, layer, apiId, deviceModel, systemVersion, appVersion, langCode, systemLangCode, configPath, logPath, regId, cFingerprint, installer, packageId, timezoneOffset, userId, userPremium, enablePushConnection, ApplicationLoader.isNetworkOnline(), ApplicationLoader.getCurrentNetworkType(), SharedConfig.measureDevicePerformanceClass());
+        if (isTestBackend()) {
+            native_setProxySettings(currentAccount, "", 1080, "", "", "");
+        }
         checkConnection();
     }
 
@@ -1045,7 +1048,15 @@ public class ConnectionsManager extends BaseController {
         }
 
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-            if (a != 0 && !UserConfig.getInstance(a).isClientActivated()) {
+            boolean isTest = (Instance[a] != null && native_isTestBackend(a) != 0)
+                    || org.telegram.messenger.SilentProxyManager.isAccountInTestBackendMode(a);
+            if (isTest) {
+                if (Instance[a] != null) {
+                    native_setProxySettings(a, "", 1080, "", "", "");
+                }
+                continue;
+            }
+            if (a != 0 && !UserConfig.getInstance(a).isClientActivated() && Instance[a] == null) {
                 continue;
             }
             if (enabled && settings != null && settings.isValid()) {

@@ -1696,49 +1696,84 @@ public class SilentProxyManager {
         return result.get();
     }
 
-    private static volatile boolean testBackendDirectMode;
+    private static final boolean[] testBackendAccounts = new boolean[UserConfig.MAX_ACCOUNT_COUNT];
 
     /**
-     * Returns true if Telegram's official Test Server is active (either explicitly
-     * during +99966... test login or persisted on any active account). Production
-     * MTProxy servers only map production DCs (1-5) and reject Test DCs (10001-10005),
-     * so Test Server sessions must connect directly without MTProxy.
+     * Returns true if the given account slot is using Telegram's official Test Server
+     * (either explicitly during +99966... test login or persisted in tgnet.dat).
+     * Production MTProxy servers only map production DCs (1-5) and drop Test DC
+     * traffic (10001-10005), so Test Server slots must always connect directly.
      */
-    public static boolean isAnyAccountUsingTestBackend() {
-        if (testBackendDirectMode) {
+    public static boolean isAccountInTestBackendMode(int account) {
+        if (account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT) {
+            return false;
+        }
+        if (testBackendAccounts[account]) {
             return true;
         }
         try {
-            int selected = UserConfig.selectedAccount;
-            if (selected >= 0 && selected < UserConfig.MAX_ACCOUNT_COUNT
-                    && ConnectionsManager.getInstance(selected).isTestBackend()) {
+            if (UserConfig.getInstance(account).isClientActivated()
+                    && ConnectionsManager.getInstance(account).isTestBackend()) {
                 return true;
-            }
-            for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-                if (UserConfig.getInstance(a).isClientActivated()
-                        && ConnectionsManager.getInstance(a).isTestBackend()) {
-                    return true;
-                }
             }
         } catch (Throwable ignored) {
         }
         return false;
     }
 
-    /** Temporarily disable MTProxy while logging into Telegram's official Test Server (+99966...). */
+    /** Returns true if the currently selected account is on Telegram's official Test Server. */
+    public static boolean isAnyAccountUsingTestBackend() {
+        try {
+            int selected = UserConfig.selectedAccount;
+            if (selected >= 0 && selected < UserConfig.MAX_ACCOUNT_COUNT && isAccountInTestBackendMode(selected)) {
+                return true;
+            }
+            boolean hasAnyActivated = false;
+            boolean allTest = true;
+            for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                if (UserConfig.getInstance(a).isClientActivated()) {
+                    hasAnyActivated = true;
+                    if (!isAccountInTestBackendMode(a)) {
+                        allTest = false;
+                    }
+                }
+            }
+            if (hasAnyActivated && allTest) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     public static void setTestBackendDirectMode(boolean direct) {
-        testBackendDirectMode = direct;
+        setTestBackendDirectMode(direct, UserConfig.selectedAccount);
+    }
+
+    /** Disable MTProxy for the specific account slot logging into Telegram's official Test Server (+99966...). */
+    public static void setTestBackendDirectMode(boolean direct, int account) {
+        if (account >= 0 && account < UserConfig.MAX_ACCOUNT_COUNT) {
+            testBackendAccounts[account] = direct;
+        }
         if (direct) {
             try {
-                SharedPreferences preferences = MessagesController.getGlobalMainSettings();
-                preferences.edit().putBoolean("proxy_enabled", false).apply();
-                ConnectionsManager.setProxySettings(false, null);
-                int selected = UserConfig.selectedAccount;
-                if (selected >= 0 && selected < UserConfig.MAX_ACCOUNT_COUNT) {
-                    ConnectionsManager.native_setProxySettings(selected, "", 1080, "", "", "");
+                if (account >= 0 && account < UserConfig.MAX_ACCOUNT_COUNT) {
+                    ConnectionsManager.native_setProxySettings(account, "", 1080, "", "", "");
                 }
-                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
-                FileLog.d("SilentProxy: disabled MTProxy for Telegram Test Server direct mode");
+                boolean hasActivatedProd = false;
+                for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                    if (a != account && UserConfig.getInstance(a).isClientActivated() && !isAccountInTestBackendMode(a)) {
+                        hasActivatedProd = true;
+                        break;
+                    }
+                }
+                if (!hasActivatedProd) {
+                    SharedPreferences preferences = MessagesController.getGlobalMainSettings();
+                    preferences.edit().putBoolean("proxy_enabled", false).apply();
+                    ConnectionsManager.setProxySettings(false, null);
+                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
+                }
+                FileLog.d("SilentProxy: disabled MTProxy for Telegram Test Server on account " + account);
             } catch (Throwable e) {
                 FileLog.e(e);
             }
