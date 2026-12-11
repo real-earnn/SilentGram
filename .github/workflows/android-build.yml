@@ -190,7 +190,7 @@ jobs:
 
       - name: Build release AAB (afatRelease only, no APK)
         env:
-          SILENT_PUSH_RELAY: https://silentgram-push.marslansalfias.workers.dev
+          SILENT_PUSH_RELAY: https://silentgram-push-752.silenthost.site
         run: |
           chmod +x gradlew
           ./gradlew :TMessagesProj_App:bundleAfatRelease \

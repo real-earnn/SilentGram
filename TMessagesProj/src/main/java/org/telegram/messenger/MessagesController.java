@@ -14615,7 +14615,7 @@ public class MessagesController extends BaseController implements NotificationCe
         if (TextUtils.isEmpty(regid) || registeringForPush || getUserConfig().getClientUserId() == 0) {
             return;
         }
-        if (getUserConfig().registeredForPush && regid.equals(SharedConfig.pushString)) {
+        if (getUserConfig().registeredForPush && regid.equals(SharedConfig.pushString) && !SilentPush.relayUrlChanged(currentAccount)) {
             return;
         }
         registeringForPush = true;
@@ -14657,6 +14657,9 @@ public class MessagesController extends BaseController implements NotificationCe
                 SharedConfig.pushString = regid;
                 SharedConfig.pushType = pushType;
                 getUserConfig().saveConfig(false);
+                if (SilentPush.isActive()) {
+                    SilentPush.markRelayRegistered(currentAccount);
+                }
             }
             AndroidUtilities.runOnUIThread(() -> registeringForPush = false);
         });

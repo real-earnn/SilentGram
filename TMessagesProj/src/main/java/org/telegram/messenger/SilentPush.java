@@ -18,7 +18,7 @@ import java.security.spec.ECGenParameterSpec;
  * SilentGram: push notifications without Telegram's own FCM project.
  *
  * Telegram's server can't reach our FCM project, but it can send Web Push (token_type 10) to any
- * HTTPS endpoint. We register an endpoint on our relay (Cloudflare Worker "silentgram-push") that
+ * HTTPS endpoint. We register an endpoint on our relay (Silent Hosting project "silentgram-push") that
  * carries our FCM token; the relay turns each Web Push into a plain FCM "wake up" message, and on
  * that message the app connects and shows notifications from the updates it receives. The payload
  * is never forwarded, so the relay only sees that something arrived.
@@ -118,6 +118,26 @@ public final class SilentPush {
                 org.telegram.tgnet.ConnectionsManager.getInstance(a).sendRequest(req, null);
             }
         }
+    }
+
+    /**
+     * True when this account last registered its push endpoint on a different relay URL
+     * (e.g. after the relay moved hosts). registerForPush uses this to force a fresh
+     * registration even though the FCM token itself hasn't changed; without it Telegram
+     * would keep pushing to the old endpoint forever.
+     */
+    public static boolean relayUrlChanged(int account) {
+        if (!isActive()) {
+            return false;
+        }
+        final SharedPreferences prefs = ApplicationLoader.applicationContext.getSharedPreferences(PREFS, 0);
+        return !relayUrl().equals(prefs.getString("relay_url_" + account, null));
+    }
+
+    /** Remembers which relay URL this account's endpoint was registered on. */
+    public static void markRelayRegistered(int account) {
+        final SharedPreferences prefs = ApplicationLoader.applicationContext.getSharedPreferences(PREFS, 0);
+        prefs.edit().putString("relay_url_" + account, relayUrl()).apply();
     }
 
     private static String relayUrl() {
