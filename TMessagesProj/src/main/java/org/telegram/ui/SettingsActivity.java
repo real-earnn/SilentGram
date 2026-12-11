@@ -808,7 +808,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         items.add(UItem.asHeader(LocaleController.getString(R.string.SilentSettingsHeader)));
         items.add(SettingCell.Factory.of(39, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.icon_plane_crescent_24, LocaleController.getString(R.string.SilentFeaturesTitle), LocaleController.getString(R.string.SilentFeaturesSubtitle)));
         if (!TextUtils.isEmpty(BuildConfig.SILENT_PUSH_RELAY)) {
-            items.add(UItem.asCheck(30, LocaleController.getString(R.string.SilentPush)).setChecked(SharedSettings.silentPushEnabled.get()));
+            items.add(UItem.asCheck(30, LocaleController.getString(R.string.SilentPush)).setChecked(SilentPush.isEnabled(currentAccount)));
         }
         boolean silentLiteOn = org.telegram.messenger.LiteMode.getValue() == org.telegram.messenger.LiteMode.PRESET_POWER_SAVER
                 || !org.telegram.messenger.LiteMode.isEnabledSetting(org.telegram.messenger.LiteMode.FLAG_CHAT_BLUR);
@@ -986,7 +986,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 break;
 
             case 30:
-                SilentPush.setEnabled(!SharedSettings.silentPushEnabled.get());
+                SilentPush.setEnabled(currentAccount, !SilentPush.isEnabled(currentAccount));
                 listView.adapter.update(false);
                 break;
 

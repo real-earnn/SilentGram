@@ -31,9 +31,35 @@ public final class SilentPush {
     private SilentPush() {
     }
 
-    /** The relay is configured in this build and the user hasn't switched it off. */
+    /** Per-account push toggle (defaults to legacy global setting, which defaults to true). */
+    public static boolean isEnabled(int account) {
+        try {
+            if (ApplicationLoader.applicationContext == null) {
+                return SharedSettings.silentPushEnabled.get();
+            }
+            final SharedPreferences prefs = ApplicationLoader.applicationContext.getSharedPreferences(PREFS, 0);
+            if (account >= 0 && account < UserConfig.MAX_ACCOUNT_COUNT) {
+                final long uid = UserConfig.getInstance(account).getClientUserId();
+                if (uid != 0 && prefs.contains("enabled_uid_" + uid)) {
+                    return prefs.getBoolean("enabled_uid_" + uid, true);
+                }
+                if (prefs.contains("enabled_" + account)) {
+                    return prefs.getBoolean("enabled_" + account, true);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return SharedSettings.silentPushEnabled.get();
+    }
+
+    /** The relay is configured in this build and the user hasn't switched it off for this account. */
+    public static boolean isActive(int account) {
+        return !TextUtils.isEmpty(BuildConfig.SILENT_PUSH_RELAY) && isEnabled(account);
+    }
+
+    /** Convenience overload for currently selected account. */
     public static boolean isActive() {
-        return !TextUtils.isEmpty(BuildConfig.SILENT_PUSH_RELAY) && SharedSettings.silentPushEnabled.get();
+        return isActive(UserConfig.selectedAccount);
     }
 
     /** Web Push subscription JSON for {@code account.registerDevice}, built around our FCM token. */
@@ -72,18 +98,12 @@ public final class SilentPush {
         return data != null && data.containsKey("silentgram");
     }
 
-    /** Wakes every logged-in account so it fetches updates and shows notifications. */
+    /** Wakes logged-in accounts that have push enabled so they fetch updates and show notifications. */
     public static void onWake() {
-        if (!SharedSettings.silentPushEnabled.get()) {
-            return;
-        }
         AndroidUtilities.runOnUIThread(() -> {
-            if (!SharedSettings.silentPushEnabled.get()) {
-                return;
-            }
             ApplicationLoader.postInitApplication();
             for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-                if (UserConfig.getInstance(a).isClientActivated()) {
+                if (UserConfig.getInstance(a).isClientActivated() && isEnabled(a)) {
                     org.telegram.tgnet.ConnectionsManager.onInternalPushReceived(a);
                     org.telegram.tgnet.ConnectionsManager.getInstance(a).resumeNetworkMaybe();
                 }
@@ -91,32 +111,104 @@ public final class SilentPush {
         });
     }
 
-    /** Turns relay pushes on or off for every logged-in account. */
+    /** Legacy global entry point: forwards to the currently selected account. */
     public static void setEnabled(boolean enabled) {
-        // Compute the endpoint before the switch flips, so turning off can still name it.
+        setEnabled(UserConfig.selectedAccount, enabled);
+    }
+
+    /**
+     * Turns push + local notifications on or off for ONE specific account WITHOUT ever wiping
+     * Telegram's per-chat/per-group/global mute settings or Android notification channels.
+     */
+    public static void setEnabled(int account, boolean enabled) {
+        if (account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT) {
+            return;
+        }
+        final UserConfig userConfig = UserConfig.getInstance(account);
+        final long uid = userConfig.getClientUserId();
         final String webPushToken = TextUtils.isEmpty(SharedConfig.pushString) ? null : webPushToken(SharedConfig.pushString);
-        SharedSettings.silentPushEnabled.set(enabled);
-        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-            final UserConfig userConfig = UserConfig.getInstance(a);
-            if (!userConfig.isClientActivated()) {
-                continue;
+
+        final SharedPreferences prefs = ApplicationLoader.applicationContext.getSharedPreferences(PREFS, 0);
+        final SharedPreferences.Editor editor = prefs.edit();
+        editor.putBoolean("enabled_" + account, enabled);
+        if (uid != 0) {
+            editor.putBoolean("enabled_uid_" + uid, enabled);
+        }
+        editor.apply();
+
+        if (!userConfig.isClientActivated()) {
+            return;
+        }
+        if (!enabled) {
+            // ONLY dismiss currently showing tray/in-memory notifications — NEVER call cleanup(),
+            // which wipes Notifications.xml (every muted group/channel) and deletes channel groups!
+            NotificationsController.getInstance(account).dismissPendingNotificationsOnly();
+        }
+        userConfig.registeredForPush = false;
+        userConfig.saveConfig(false);
+        if (enabled) {
+            if (!TextUtils.isEmpty(SharedConfig.pushString)) {
+                MessagesController.getInstance(account).registerForPush(SharedConfig.pushType, SharedConfig.pushString);
             }
-            if (!enabled) {
-                NotificationsController.getInstance(a).cleanup();
-            }
-            if (webPushToken == null) {
-                continue;
-            }
-            userConfig.registeredForPush = false;
-            userConfig.saveConfig(false);
-            if (enabled) {
-                MessagesController.getInstance(a).registerForPush(SharedConfig.pushType, SharedConfig.pushString);
-            } else {
-                final TL_account.unregisterDevice req = new TL_account.unregisterDevice();
-                req.token_type = TOKEN_TYPE_WEB_PUSH;
-                req.token = webPushToken;
-                org.telegram.tgnet.ConnectionsManager.getInstance(a).sendRequest(req, null);
-            }
+        } else if (webPushToken != null) {
+            final TL_account.unregisterDevice req = new TL_account.unregisterDevice();
+            req.token_type = TOKEN_TYPE_WEB_PUSH;
+            req.token = webPushToken;
+            org.telegram.tgnet.ConnectionsManager.getInstance(account).sendRequest(req, null);
+        }
+    }
+
+    private static final boolean[] healInFlight = new boolean[UserConfig.MAX_ACCOUNT_COUNT];
+
+    /**
+     * One-time automatic recovery for accounts whose local Notifications.xml was previously
+     * wiped by the old SilentPush.setEnabled(false) -> NotificationsController.cleanup() bug.
+     * Re-fetches global (private/group/channel) settings AND all per-chat/group/channel mute
+     * exceptions from Telegram's server so previously muted chats stay muted automatically.
+     */
+    public static void healWipedNotificationSettingsIfNeeded(int account) {
+        if (account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT || ApplicationLoader.applicationContext == null) {
+            return;
+        }
+        final UserConfig userConfig = UserConfig.getInstance(account);
+        if (!userConfig.isClientActivated()) {
+            return;
+        }
+        final long uid = userConfig.getClientUserId();
+        if (uid == 0) {
+            return;
+        }
+        final SharedPreferences prefs = ApplicationLoader.applicationContext.getSharedPreferences(PREFS, 0);
+        final String healedKey = "notif_healed_v71_uid_" + uid;
+        if (prefs.getBoolean(healedKey, false) || healInFlight[account]) {
+            return;
+        }
+        healInFlight[account] = true;
+        try {
+            // Force reload of global private / group / channel notification settings.
+            userConfig.notificationsSettingsLoaded = false;
+            MessagesController.getInstance(account).loadGlobalNotificationsSettings();
+
+            // Fetch all per-dialog / per-topic mute exceptions from Telegram server.
+            final TL_account.getNotifyExceptions req = new TL_account.getNotifyExceptions();
+            req.flags = 0;
+            req.compare_sound = false;
+            org.telegram.tgnet.ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+                healInFlight[account] = false;
+                if (error == null && response instanceof org.telegram.tgnet.TLRPC.Updates) {
+                    try {
+                        MessagesController.getInstance(account).processUpdates((org.telegram.tgnet.TLRPC.Updates) response, false);
+                        prefs.edit().putBoolean(healedKey, true).apply();
+                        NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.notificationsSettingsUpdated);
+                        FileLog.d("SilentPush: restored server notification mute settings for account " + account);
+                    } catch (Throwable e) {
+                        FileLog.e(e);
+                    }
+                }
+            }));
+        } catch (Throwable e) {
+            healInFlight[account] = false;
+            FileLog.e(e);
         }
     }
 
@@ -127,7 +219,7 @@ public final class SilentPush {
      * would keep pushing to the old endpoint forever.
      */
     public static boolean relayUrlChanged(int account) {
-        if (!isActive()) {
+        if (!isActive(account)) {
             return false;
         }
         final SharedPreferences prefs = ApplicationLoader.applicationContext.getSharedPreferences(PREFS, 0);

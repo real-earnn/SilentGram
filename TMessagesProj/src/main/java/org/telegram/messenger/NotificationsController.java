@@ -501,6 +501,33 @@ public class NotificationsController extends BaseController implements Notificat
         });
     }
 
+    /**
+     * SilentGram: safely clears only active/queued notifications for this account without touching
+     * Notifications.xml (per-chat/group/channel mute settings) or Android NotificationChannels.
+     */
+    public void dismissPendingNotificationsOnly() {
+        popupMessages.clear();
+        notificationsQueue.postRunnable(() -> {
+            notificationManager.cancel("wallet_tonconnect", currentAccount);
+            pushMessages.clear();
+            pushMessagesDict.clear();
+            fcmRandomMessagesDict.clear();
+            pushDialogs.clear();
+            storyPushMessages.clear();
+            storyPushMessagesDict.clear();
+            delayedPushMessages.clear();
+            notifyCheck = false;
+            try {
+                if (notificationDelayWakelock.isHeld()) {
+                    notificationDelayWakelock.release();
+                }
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+            dismissNotification();
+        });
+    }
+
     public void setInChatSoundEnabled(boolean value) {
         inChatSoundEnabled = value;
     }
@@ -1088,6 +1115,12 @@ public class NotificationsController extends BaseController implements Notificat
     }
 
     public void processNewMessages(ArrayList<MessageObject> messageObjects, boolean isLast, boolean isFcm, CountDownLatch countDownLatch) {
+        if (!SilentPush.isEnabled(currentAccount)) {
+            if (countDownLatch != null) {
+                countDownLatch.countDown();
+            }
+            return;
+        }
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("NotificationsController: processNewMessages msgs.size()=" + (messageObjects == null ? "null" : messageObjects.size()) + " isLast=" + isLast + " isFcm=" + isFcm + ")");
         }
@@ -3400,7 +3433,7 @@ public class NotificationsController extends BaseController implements Notificat
     }
 
     private void playInChatSound() {
-        if (!inChatSoundEnabled || MediaController.getInstance().isRecordingAudio()) {
+        if (!SilentPush.isEnabled(currentAccount) || !inChatSoundEnabled || MediaController.getInstance().isRecordingAudio()) {
             return;
         }
         try {
@@ -4599,7 +4632,7 @@ public class NotificationsController extends BaseController implements Notificat
     }
 
     private void showOrUpdateNotification(boolean notifyAboutLast) {
-        if (!org.telegram.utils.settings.SharedSettings.silentPushEnabled.get() || !getUserConfig().isClientActivated() || pushMessages.isEmpty() && storyPushMessages.isEmpty() || !SharedConfig.showNotificationsForAllAccounts && currentAccount != UserConfig.selectedAccount) {
+        if (!SilentPush.isEnabled(currentAccount) || !getUserConfig().isClientActivated() || pushMessages.isEmpty() && storyPushMessages.isEmpty() || !SharedConfig.showNotificationsForAllAccounts && currentAccount != UserConfig.selectedAccount) {
             dismissNotification();
             return;
         }

@@ -1695,7 +1695,6 @@ public class MessagesController extends BaseController implements NotificationCe
             mainPreferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig" + currentAccount, Activity.MODE_PRIVATE);
             emojiPreferences = ApplicationLoader.applicationContext.getSharedPreferences("emoji" + currentAccount, Activity.MODE_PRIVATE);
         }
-        notificationsPreferences.registerOnSharedPreferenceChangeListener(silentNotifPrefsListener);
         long time = System.currentTimeMillis();
 
         remoteConfigLoaded = mainPreferences.getBoolean("remoteConfigLoaded", false);
@@ -10972,6 +10971,7 @@ public class MessagesController extends BaseController implements NotificationCe
         if (!getUserConfig().notificationsSignUpSettingsLoaded) {
             loadSignUpNotificationsSettings();
         }
+        SilentPush.healWipedNotificationSettingsIfNeeded(currentAccount);
     }
 
     public void reloadReactionsNotifySettings() {
@@ -14534,7 +14534,7 @@ public class MessagesController extends BaseController implements NotificationCe
 
             });
         }
-        if (SilentPush.isActive() && !TextUtils.isEmpty(SharedConfig.pushString)) {
+        if (SilentPush.isActive(currentAccount) && !TextUtils.isEmpty(SharedConfig.pushString)) {
             // SilentGram: also unregister the Web Push endpoint (token_type 10) on logout —
             // the upstream block above only unregisters the FCM token (type 2).
             final String webPushToken = SilentPush.webPushToken(SharedConfig.pushString);
@@ -14612,6 +14612,9 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public void registerForPush(@PushListenerController.PushType int pushType, String regid) {
+        if (!SilentPush.isEnabled(currentAccount)) {
+            return;
+        }
         if (TextUtils.isEmpty(regid) || registeringForPush || getUserConfig().getClientUserId() == 0) {
             return;
         }
@@ -14628,7 +14631,7 @@ public class MessagesController extends BaseController implements NotificationCe
         TL_account.registerDevice req = new TL_account.registerDevice();
         req.token_type = pushType;
         req.token = regid;
-        if (pushType == PushListenerController.PUSH_TYPE_FIREBASE && SilentPush.isActive()) {
+        if (pushType == PushListenerController.PUSH_TYPE_FIREBASE && SilentPush.isActive(currentAccount)) {
             // SilentGram: Telegram can't reach our FCM project, so register a Web Push endpoint on our relay.
             final String webPushToken = SilentPush.webPushToken(regid);
             if (webPushToken != null) {
@@ -14657,7 +14660,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 SharedConfig.pushString = regid;
                 SharedConfig.pushType = pushType;
                 getUserConfig().saveConfig(false);
-                if (SilentPush.isActive()) {
+                if (SilentPush.isActive(currentAccount)) {
                     SilentPush.markRelayRegistered(currentAccount);
                 }
             }
@@ -20123,15 +20126,6 @@ public class MessagesController extends BaseController implements NotificationCe
         }
     }
 
-    private final LongSparseIntArray silentDialogMutedCache = new LongSparseIntArray();
-    private volatile long silentDialogMutedCacheStamp = 0;
-    private final SharedPreferences.OnSharedPreferenceChangeListener silentNotifPrefsListener = (prefs, key) -> {
-        synchronized (silentDialogMutedCache) {
-            silentDialogMutedCache.clear();
-            silentDialogMutedCacheStamp = SystemClock.elapsedRealtime();
-        }
-    };
-
     public boolean isDialogMuted(long dialogId, long topicId) {
         return isDialogMuted(dialogId, topicId, null);
     }
@@ -20141,25 +20135,6 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public boolean isDialogMuted(long dialogId, long topicId, TLRPC.Chat chat) {
-        if (topicId == 0 && chat == null) {
-            long now = SystemClock.elapsedRealtime();
-            synchronized (silentDialogMutedCache) {
-                if (now - silentDialogMutedCacheStamp > 30_000L) {
-                    silentDialogMutedCache.clear();
-                    silentDialogMutedCacheStamp = now;
-                } else {
-                    int cached = silentDialogMutedCache.get(dialogId, -1);
-                    if (cached != -1) {
-                        return cached == 1;
-                    }
-                }
-            }
-            boolean muted = isDialogMutedUncached(dialogId, 0, null);
-            synchronized (silentDialogMutedCache) {
-                silentDialogMutedCache.put(dialogId, muted ? 1 : 0);
-            }
-            return muted;
-        }
         return isDialogMutedUncached(dialogId, topicId, chat);
     }
 
