@@ -424,6 +424,15 @@ public class ConnectionsManager extends BaseController {
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("send request " + object + " with token = " + requestToken);
         }
+        final boolean ghostModeOn = org.telegram.utils.settings.SharedSettings.silentGhostMode.get();
+        if (ghostModeOn) {
+            if (object instanceof org.telegram.tgnet.tl.TL_account.updateStatus) {
+                ((org.telegram.tgnet.tl.TL_account.updateStatus) object).offline = true;
+            } else if (object instanceof TLRPC.TL_messages_setTyping) {
+                return;
+            }
+        }
+        final boolean ghostForceOfflineAfter = ghostModeOn && isGhostOnlineTriggerRpc(object);
         try {
             NativeByteBuffer buffer = new NativeByteBuffer(object.getObjectSize());
             object.serializeToStream(buffer);
@@ -483,6 +492,9 @@ public class ConnectionsManager extends BaseController {
                         FileLog.d("java received " + resp + (error != null ? " error = " + error : "") + " messageId = 0x" + Long.toHexString(requestMsgId));
                         FileLog.dumpResponseAndRequest(currentAccount, object, resp, error, requestMsgId, finalStartRequestTime, requestToken);
                     }
+                    if (ghostForceOfflineAfter && org.telegram.utils.settings.SharedSettings.silentGhostMode.get()) {
+                        sendGhostOfflinePing();
+                    }
                     final TLObject finalResponse = resp;
                     final TLRPC.TL_error finalError = error;
                     Utilities.stageQueue.postRunnable(() -> {
@@ -516,6 +528,47 @@ public class ConnectionsManager extends BaseController {
             native_sendRequest(currentAccount, buffer.address, flags, datacenterId, connectionType, immediate, requestToken, downloadSize);
         } catch (Exception e) {
             FileLog.e(e);
+        }
+    }
+
+    private volatile long lastGhostOfflinePingMs;
+
+    private static boolean isGhostOnlineTriggerRpc(TLObject object) {
+        return object instanceof TLRPC.TL_messages_sendMessage
+                || object instanceof TLRPC.TL_messages_sendMedia
+                || object instanceof TLRPC.TL_messages_sendMultiMedia
+                || object instanceof TLRPC.TL_messages_forwardMessages
+                || object instanceof TLRPC.TL_messages_editMessage
+                || object instanceof TLRPC.TL_messages_sendReaction
+                || object instanceof TLRPC.TL_messages_sendVote
+                || object instanceof TLRPC.TL_messages_sendInlineBotResult
+                || object instanceof TLRPC.TL_messages_readHistory
+                || object instanceof TLRPC.TL_channels_readHistory
+                || object instanceof TLRPC.TL_messages_readMessageContents;
+    }
+
+    private void sendGhostOfflinePing() {
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastGhostOfflinePingMs < 400L) {
+            return;
+        }
+        lastGhostOfflinePingMs = now;
+        org.telegram.tgnet.tl.TL_account.updateStatus req = new org.telegram.tgnet.tl.TL_account.updateStatus();
+        req.offline = true;
+        sendRequest(req, null);
+    }
+
+    /** Immediately mark every activated account offline when Ghost Mode is turned ON. */
+    public static void sendGhostOfflineForAllAccounts() {
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            try {
+                if (UserConfig.getInstance(a).isClientActivated()) {
+                    org.telegram.tgnet.tl.TL_account.updateStatus req = new org.telegram.tgnet.tl.TL_account.updateStatus();
+                    req.offline = true;
+                    getInstance(a).sendRequest(req, null);
+                }
+            } catch (Throwable ignored) {
+            }
         }
     }
 

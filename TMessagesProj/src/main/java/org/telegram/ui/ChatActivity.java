@@ -1836,6 +1836,7 @@ public class ChatActivity extends BaseFragment implements
     // 5-second-hold debug report trigger. The flag is reset whenever the
     // row is (re)created, so a rebuilt header menu re-attaches the hold.
     private ActionBarMenuItem.Item silentLockItem;
+    private ActionBarMenuItem.Item silentTranslateChatItem;
     private boolean silentDebugHoldAttached;
 
     RecyclerListView.OnItemLongClickListenerExtended onItemLongClickListener = new RecyclerListView.OnItemLongClickListenerExtended() {
@@ -4102,31 +4103,12 @@ public class ChatActivity extends BaseFragment implements
                         builder.show();
                     }
                 } else if (id == chat_menu_silent_translate_chat) {
-                    // SilentGram G24: translate this chat IN PLACE (no
-                    // separate screen). The translated text replaces the
-                    // original inside the same bubbles — Telegram-native
-                    // look, as if the messages had been sent in that
-                    // language. Tapping again offers another language or
-                    // Show Original.
+                    // SilentGram G24: translate this chat IN PLACE. When already
+                    // translated, the 3-dot item reads "Show Original" and reverts
+                    // in 1 tap; when not translated, it opens the language picker.
                     if (dialog_id != 0) {
                         if (org.telegram.messenger.SilentChatTranslator.isTranslating(dialog_id)) {
-                            CharSequence[] options = new CharSequence[]{
-                                    LocaleController.getString(R.string.SilentChooseLanguage),
-                                    LocaleController.getString(R.string.ShowOriginalButton)
-                            };
-                            AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-                            builder.setTitle(LocaleController.getString(R.string.SilentTranslateChatTitle));
-                            builder.setItems(options, (d, which) -> {
-                                if (which == 0) {
-                                    org.telegram.messenger.SilentChatTranslator.pickTargetLanguage(getParentActivity(), lang -> {
-                                        org.telegram.messenger.SilentChatTranslator.setTargetLang(dialog_id, lang);
-                                        silentTranslateVisibleMessages();
-                                    });
-                                } else {
-                                    silentShowOriginalChat();
-                                }
-                            });
-                            builder.show();
+                            silentShowOriginalChat();
                         } else {
                             org.telegram.messenger.SilentChatTranslator.pickTargetLanguage(getParentActivity(), lang -> {
                                 org.telegram.messenger.SilentChatTranslator.setTargetLang(dialog_id, lang);
@@ -4564,12 +4546,14 @@ public class ChatActivity extends BaseFragment implements
             headerItem = menu.addItem(chat_menu_options, otherIcon);
             updateTopicsPanelItem();
             silentLockItem = null;
+            silentTranslateChatItem = null;
             silentDebugHoldAttached = false;
             headerItem.setSubMenuDelegate(new ActionBarMenuItem.ActionBarSubMenuItemDelegate() {
                 @Override
                 public void onShowSubMenu() {
                     updateScrimSourceBitmap();
                     attachSilentChatLockDebugHold();
+                    updateSilentTranslateMenuItem();
                 }
 
                 @Override
@@ -4726,10 +4710,11 @@ public class ChatActivity extends BaseFragment implements
                 headerItem.lazilyAddSubItem(chat_menu_silent_export, R.drawable.msg_download,
                         LocaleController.getString(R.string.SilentExportChat));
             }
-            // SilentGram F1: Translate the whole chat.
+            // SilentGram F1: Translate the whole chat / Show Original 1-tap toggle.
             if (chatMode == 0 && dialog_id != 0) {
-                headerItem.lazilyAddSubItem(chat_menu_silent_translate_chat, R.drawable.msg_translate,
-                        LocaleController.getString(R.string.SilentTranslateChatTitle));
+                silentTranslateChatItem = headerItem.lazilyAddSubItem(chat_menu_silent_translate_chat, R.drawable.msg_translate,
+                        LocaleController.getString(org.telegram.messenger.SilentChatTranslator.isTranslating(dialog_id)
+                                ? R.string.ShowOriginalButton : R.string.SilentTranslateChatTitle));
             }
             boolean addedSettings = false;
             if (!isTopic) {
@@ -10990,8 +10975,18 @@ public class ChatActivity extends BaseFragment implements
                 }, null);
     }
 
+    /** SilentGram: keep 3-dot Translate Chat / Show Original menu label in sync. */
+    private void updateSilentTranslateMenuItem() {
+        if (silentTranslateChatItem != null) {
+            silentTranslateChatItem.setText(LocaleController.getString(
+                    org.telegram.messenger.SilentChatTranslator.isTranslating(dialog_id)
+                            ? R.string.ShowOriginalButton : R.string.SilentTranslateChatTitle));
+        }
+    }
+
     /** SilentGram G24: translate the currently visible messages in place. */
     private void silentTranslateVisibleMessages() {
+        updateSilentTranslateMenuItem();
         if (chatListView == null) {
             return;
         }
@@ -11029,13 +11024,17 @@ public class ChatActivity extends BaseFragment implements
         }
     }
 
-    /** SilentGram G24: turn translation off and restore the original texts. */
+    /** SilentGram G24: turn translation off and restore the original texts & entities. */
     private void silentShowOriginalChat() {
         java.util.Set<Integer> translatedIds = org.telegram.messenger.SilentChatTranslator.getStoredIds(dialog_id);
         org.telegram.messenger.SilentChatTranslator.disable(dialog_id);
+        updateSilentTranslateMenuItem();
         for (MessageObject mo : messages) {
-            if (mo != null && translatedIds.contains(mo.getId())) {
-                // Restores messageText from messageOwner.message.
+            if (mo != null && (mo.translated || translatedIds.contains(mo.getId()))) {
+                if (mo.messageOwner != null) {
+                    mo.messageOwner.translatedText = null;
+                }
+                // Restores messageText & original entities from messageOwner.message.
                 mo.applyNewText();
             }
         }

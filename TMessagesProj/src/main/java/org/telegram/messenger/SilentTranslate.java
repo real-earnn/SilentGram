@@ -195,16 +195,174 @@ public class SilentTranslate {
         return LANGUAGES;
     }
 
+    private static final java.util.regex.Pattern PROTECT_PATTERN = java.util.regex.Pattern.compile(
+            "(?:https?|ftp|tg)://[^\\s<>\"'`]+" +
+            "|\\bwww\\.[^\\s<>\"'`]+" +
+            "|\\b(?:t\\.me|telegram\\.me|youtu\\.be|bit\\.ly|tinyurl\\.com|github\\.com|play\\.google\\.com)/[^\\s<>\"'`]+" +
+            "|\\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}\\b" +
+            "|\\b[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.(?:com|org|net|io|co|me|pk|in|uk|us|de|ru|ai|app|dev|site|xyz|info|gov|edu|tv|gg)(?:/[^\\s<>\"'`]*)?" +
+            "|(?<![a-zA-Z0-9._%+-])@[a-zA-Z][a-zA-Z0-9_]{2,}" +
+            "|(?<![\\p{L}\\p{N}_])#[\\p{L}\\p{N}_]+" +
+            "|(?<![a-zA-Z0-9/_])/[a-zA-Z][a-zA-Z0-9_]{1,31}(?:@[a-zA-Z][a-zA-Z0-9_]{2,})?"
+    );
+
+    private static final java.util.regex.Pattern RESTORE_TOKEN_PATTERN = java.util.regex.Pattern.compile(
+            "(?i)SGTOK\\s*(\\d+)\\s*X"
+    );
+
+    private static String trimTrailingUrlPunctuation(String token) {
+        int end = token.length();
+        while (end > 0) {
+            char c = token.charAt(end - 1);
+            if (c == '.' || c == ',' || c == ';' || c == ':' || c == '!' || c == '?' || c == '"' || c == '\'' || c == ')' || c == ']' || c == '}') {
+                // Keep balanced ')' inside Wikipedia-style URLs like https://en.wikipedia.org/wiki/Foo_(bar)
+                if (c == ')' && countChar(token, '(', end) >= countChar(token, ')', end)) {
+                    break;
+                }
+                end--;
+            } else {
+                break;
+            }
+        }
+        return token.substring(0, end);
+    }
+
+    private static int countChar(String s, char ch, int limit) {
+        int count = 0;
+        for (int i = 0; i < limit; i++) {
+            if (s.charAt(i) == ch) count++;
+        }
+        return count;
+    }
+
+    private static String maskLinks(String text, ArrayList<String> tokens) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        java.util.regex.Matcher m = PROTECT_PATTERN.matcher(text);
+        StringBuilder sb = new StringBuilder(text.length());
+        int last = 0;
+        while (m.find()) {
+            String raw = m.group();
+            String clean = trimTrailingUrlPunctuation(raw);
+            if (clean.isEmpty()) {
+                continue;
+            }
+            sb.append(text, last, m.start());
+            int idx = tokens.size();
+            tokens.add(clean);
+            sb.append("SGTOK").append(idx).append("X");
+            // Preserve any trimmed trailing punctuation outside the protected token
+            if (clean.length() < raw.length()) {
+                sb.append(raw.substring(clean.length()));
+            }
+            last = m.end();
+        }
+        if (last == 0) {
+            return text;
+        }
+        sb.append(text, last, text.length());
+        return sb.toString();
+    }
+
+    private static String unmaskLinks(String translated, ArrayList<String> tokens) {
+        if (translated == null || tokens.isEmpty()) {
+            return translated;
+        }
+        java.util.regex.Matcher m = RESTORE_TOKEN_PATTERN.matcher(translated);
+        StringBuilder sb = new StringBuilder(translated.length());
+        int last = 0;
+        boolean[] used = new boolean[tokens.size()];
+        while (m.find()) {
+            int idx = -1;
+            try {
+                idx = Integer.parseInt(m.group(1));
+            } catch (Throwable ignored) {
+            }
+            if (idx >= 0 && idx < tokens.size()) {
+                sb.append(translated, last, m.start());
+                sb.append(tokens.get(idx));
+                used[idx] = true;
+                last = m.end();
+            }
+        }
+        sb.append(translated, last, translated.length());
+        // Safety net: if a translator ever dropped a URL placeholder completely, append it so no link is lost.
+        for (int i = 0; i < tokens.size(); i++) {
+            if (!used[i]) {
+                String tok = tokens.get(i);
+                if (!sb.toString().contains(tok)) {
+                    if (sb.length() > 0 && !Character.isWhitespace(sb.charAt(sb.length() - 1))) {
+                        sb.append(' ');
+                    }
+                    sb.append(tok);
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean hasTranslatableContent(String masked) {
+        String stripped = RESTORE_TOKEN_PATTERN.matcher(masked).replaceAll("");
+        stripped = stripped.replaceAll("(?i)SGLK[SE]\\s*\\d+\\s*X", "");
+        for (int i = 0; i < stripped.length(); i++) {
+            if (Character.isLetter(stripped.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Build exact Telegram link/mention/hashtag/email/command entities for a translated string. */
+    public static ArrayList<TLRPC.MessageEntity> extractLinkEntities(String text) {
+        ArrayList<TLRPC.MessageEntity> list = new ArrayList<>();
+        if (TextUtils.isEmpty(text)) {
+            return list;
+        }
+        java.util.regex.Matcher m = PROTECT_PATTERN.matcher(text);
+        while (m.find()) {
+            String raw = m.group();
+            String clean = trimTrailingUrlPunctuation(raw);
+            if (clean.isEmpty()) {
+                continue;
+            }
+            int start = m.start();
+            int len = clean.length();
+            TLRPC.MessageEntity entity;
+            if (clean.startsWith("@")) {
+                entity = new TLRPC.TL_messageEntityMention();
+            } else if (clean.startsWith("#")) {
+                entity = new TLRPC.TL_messageEntityHashtag();
+            } else if (clean.startsWith("/")) {
+                entity = new TLRPC.TL_messageEntityBotCommand();
+            } else if (clean.contains("@") && !clean.contains("://") && !clean.contains("/")) {
+                entity = new TLRPC.TL_messageEntityEmail();
+            } else {
+                entity = new TLRPC.TL_messageEntityUrl();
+            }
+            entity.offset = start;
+            entity.length = len;
+            list.add(entity);
+        }
+        return list;
+    }
+
     private static void translateInBackground(String text, String sl, String tl, java.util.function.Consumer<String> done) {
         translateInBackground(text, sl, tl, UserConfig.selectedAccount, done);
     }
 
     private static void translateInBackground(String text, String sl, String tl, int account, java.util.function.Consumer<String> done) {
         new Thread(() -> {
+            final ArrayList<String> protectedTokens = new ArrayList<>();
+            final String masked = maskLinks(text, protectedTokens);
+            if (!hasTranslatableContent(masked)) {
+                done.accept(text);
+                return;
+            }
             String result = null;
             HttpURLConnection conn = null;
             try {
-                String url = String.format(ENDPOINT, sl, tl, URLEncoder.encode(text, "UTF-8"));
+                String url = String.format(ENDPOINT, sl, tl, URLEncoder.encode(masked, "UTF-8"));
                 conn = (HttpURLConnection) new URL(url).openConnection();
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(15000);
@@ -232,10 +390,12 @@ public class SilentTranslate {
             // which works wherever Telegram works. If this also fails,
             // done gets null and callers show the existing failure text.
             if (result == null) {
-                translateViaTelegram(text, tl, account, done);
+                translateViaTelegram(masked, tl, account, tgOut -> {
+                    done.accept(tgOut != null ? unmaskLinks(tgOut, protectedTokens) : null);
+                });
                 return;
             }
-            done.accept(result);
+            done.accept(unmaskLinks(result, protectedTokens));
         }, "silent-translate").start();
     }
 

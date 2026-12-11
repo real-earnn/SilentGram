@@ -14257,9 +14257,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             boolean next = !org.telegram.utils.settings.SharedSettings.silentGhostMode.get();
             org.telegram.utils.settings.SharedSettings.silentGhostMode.set(next);
             if (next) {
-                org.telegram.tgnet.tl.TL_account.updateStatus req = new org.telegram.tgnet.tl.TL_account.updateStatus();
-                req.offline = true;
-                getConnectionsManager().sendRequest(req, null);
+                org.telegram.tgnet.ConnectionsManager.sendGhostOfflineForAllAccounts();
             }
             updateStatus(UserConfig.getInstance(currentAccount).getCurrentUser(), false);
             if (getParentActivity() != null) {

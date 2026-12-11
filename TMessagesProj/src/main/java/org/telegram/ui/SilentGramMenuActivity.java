@@ -92,9 +92,7 @@ public class SilentGramMenuActivity extends BaseFragment {
                 checked -> {
                     SharedSettings.silentGhostMode.set(checked);
                     if (checked) {
-                        TL_account.updateStatus req = new TL_account.updateStatus();
-                        req.offline = true;
-                        getConnectionsManager().sendRequest(req, null);
+                        org.telegram.tgnet.ConnectionsManager.sendGhostOfflineForAllAccounts();
                     }
                     if (getParentActivity() != null) {
                         SilentToast.show(getParentActivity(), LocaleController.getString(
