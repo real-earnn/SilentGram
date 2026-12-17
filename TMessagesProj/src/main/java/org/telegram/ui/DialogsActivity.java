@@ -7390,7 +7390,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         getMessagesController().selectDialogFilter(expectedFilter, slot);
                         viewPages[0].dialogsAdapter.setDialogsType(dt);
                     } else {
-                        if (expectedFilter.dialogs.isEmpty() && !getMessagesController().allDialogs.isEmpty()) {
+                        if (expectedFilter.dialogs.isEmpty() && !getMessagesController().getAllDialogs().isEmpty()) {
                             getMessagesController().sortDialogs(null);
                             viewPages[0].dialogsAdapter.setDialogsType(dt);
                         } else if (viewPages[0].dialogsAdapter.getDialogsType() != dt) {
