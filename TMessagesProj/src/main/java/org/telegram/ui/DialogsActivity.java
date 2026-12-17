@@ -424,6 +424,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         if (hasHiddenArchive && position == 0 && listView.getPaddingTop() - view.getTop() - view.getMeasuredHeight() + tabsTranslation < 0) {
                             position = 1;
                             offset = tabsTranslation;
+                        } else if (dialogsAdapter != null && !dialogsAdapter.isEmpty && position == (hasHiddenArchive ? 1 : 0) && scrollYOffset < 0 && offset > scrollYOffset) {
+                            offset = scrollYOffset;
                         }
                         layoutManager.scrollToPositionWithOffset(position, (int) offset);
                     }
@@ -1552,6 +1554,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                                     updateUnreadOnlyBanner(true);
                                     viewPages[0].dialogsAdapter.resume();
                                     viewPages[1].dialogsAdapter.pause();
+                                    silentAlignPageScrollToHeader(viewPages[0]);
                                 }
                                 viewPages[1].setVisibility(View.GONE);
                                 showScrollbars(true);
@@ -3181,6 +3184,12 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         wasDrawn = false;
         pacmanAnimation = null;
         filterTabsView = null;
+        silentLastFolderRestored = false;
+        silentScrollBarsHidden = false;
+        silentScrollBarsFactor = 1f;
+        silentTopHeaderHidden = false;
+        silentTopHeaderFactor = 1f;
+        silentLastBaseFilterFactor = -1f;
         selectedDialogs.clear();
 
         maximumVelocity = ViewConfiguration.get(context).getScaledMaximumFlingVelocity();
@@ -3656,6 +3665,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         checkListLoad(viewPages[0]);
                         viewPages[0].dialogsAdapter.resume();
                         viewPages[1].dialogsAdapter.pause();
+                        silentAlignPageScrollToHeader(viewPages[0]);
                     }
                 }
 
@@ -7126,22 +7136,25 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             }
         }
         silentLastFolderRestored = true;
-        if (index <= 0 || filters.get(index).locked) {
+        if (index < 0 || filters.get(index).isDefault() || filters.get(index).locked) {
             return false;
         }
         viewPages[0].selectedType = index;
         viewPages[0].setTranslationX(0);
         if (filterTabsView != null) {
+            final FilterTabsView targetTabsView = filterTabsView;
             final int targetIndex = index;
             final int targetLocalId = filters.get(index).localId;
-            filterTabsView.selectTabWithStableId(targetLocalId);
-            filterTabsView.selectTabWithId(targetIndex, 1.0f);
+            targetTabsView.selectTabWithStableId(targetLocalId);
+            targetTabsView.selectTabWithId(targetIndex, 1.0f);
             // Only scroll the horizontal tab strip to reveal the selected tab —
             // never call scrollToTab(), which triggers a page-swipe animation
             // while viewPages[1] is GONE and slides viewPages[0] off-screen!
-            filterTabsView.post(() -> {
-                if (filterTabsView != null) {
-                    filterTabsView.selectTabWithId(targetIndex, 1.0f);
+            // Guard with filterTabsView == targetTabsView so a rebuildFragments()
+            // pass (account switch) can never apply a stale post to a newer strip.
+            targetTabsView.post(() -> {
+                if (filterTabsView == targetTabsView && viewPages != null && viewPages.length > 0 && viewPages[0].selectedType == targetIndex) {
+                    targetTabsView.selectTabWithId(targetIndex, 1.0f);
                 }
             });
         }
@@ -7347,7 +7360,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         if (viewPages == null || viewPages.length == 0 || viewPages[0] == null || startedTracking || tabsAnimationInProgress) {
             return;
         }
-        if (filterTabsView != null && filterTabsView.getVisibility() == View.VISIBLE && !filterTabsView.isEmpty()) {
+        if (filterTabsView != null && (filterTabsView.getVisibility() == View.VISIBLE || canShowFilterTabsView) && !filterTabsView.isEmpty()) {
             ArrayList<MessagesController.DialogFilter> filters = getMessagesController().getDialogFilters();
             int tabId = filterTabsView.getCurrentTabId();
             if (filters != null && tabId >= 0 && tabId < filters.size()) {
@@ -7376,8 +7389,13 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     if (activeFilter != expectedFilter) {
                         getMessagesController().selectDialogFilter(expectedFilter, slot);
                         viewPages[0].dialogsAdapter.setDialogsType(dt);
-                    } else if (viewPages[0].dialogsAdapter.getDialogsType() != dt) {
-                        viewPages[0].dialogsAdapter.setDialogsType(dt);
+                    } else {
+                        if (expectedFilter.dialogs.isEmpty() && !getMessagesController().allDialogs.isEmpty()) {
+                            getMessagesController().sortDialogs(null);
+                            viewPages[0].dialogsAdapter.setDialogsType(dt);
+                        } else if (viewPages[0].dialogsAdapter.getDialogsType() != dt) {
+                            viewPages[0].dialogsAdapter.setDialogsType(dt);
+                        }
                     }
                 }
             }
@@ -7393,13 +7411,43 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 && viewPages[0].layoutManager.findFirstVisibleItemPosition() == 0) {
             viewPages[0].layoutManager.scrollToPositionWithOffset(1, (int) scrollYOffset);
         }
-        invalidateScrollY = true;
+        silentAlignPageScrollToHeader(viewPages[0]);
         if (silentScrollBarsHidden && !canSilentHideScrollBars(viewPages[0])) {
             setSilentScrollBarsHidden(false);
         }
         if (silentTopHeaderHidden && !canSilentHideTopHeader(viewPages[0])) {
             setSilentTopHeaderHidden(false);
         }
+        if (fragmentView != null) {
+            fragmentView.invalidate();
+        }
+    }
+
+    /**
+     * SilentGram: keep short folders aligned right under the collapsed header/folder tabs
+     * instead of letting an undersized LastEmptyView or stale offset strand chats mid-screen.
+     */
+    private void silentAlignPageScrollToHeader(ViewPage page) {
+        if (page == null || page.listView == null || page.layoutManager == null || page.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        if (page.dialogsAdapter != null && !page.dialogsAdapter.isEmpty && scrollYOffset < 0 && page.listView.getScrollState() == RecyclerView.SCROLL_STATE_IDLE) {
+            for (int i = 0; i < page.listView.getChildCount(); i++) {
+                View child = page.listView.getChildAt(i);
+                if (child instanceof DialogsAdapter.LastEmptyView) {
+                    child.requestLayout();
+                }
+            }
+            final int topPos = (page.dialogsType == DIALOGS_TYPE_DEFAULT && hasHiddenArchive() && page.archivePullViewState == ARCHIVE_ITEM_STATE_HIDDEN) ? 1 : 0;
+            final int firstPos = page.layoutManager.findFirstVisibleItemPosition();
+            if (firstPos == topPos) {
+                RecyclerView.ViewHolder holder = page.listView.findViewHolderForLayoutPosition(topPos);
+                if (holder != null && holder.itemView.getTop() > page.listView.getPaddingTop() + (int) scrollYOffset + dp(2)) {
+                    page.layoutManager.scrollToPositionWithOffset(topPos, (int) scrollYOffset);
+                }
+            }
+        }
+        invalidateScrollY = true;
         if (fragmentView != null) {
             fragmentView.invalidate();
         }
@@ -7742,7 +7790,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         endListViews();
         // SilentGram: persist the current folder tab (item 18) asynchronously so onPause()
         // NEVER blocks the main UI thread on a synchronous SharedPreferences commit/fsync.
-        if (silentLastFolderRestored) {
+        if (silentLastFolderRestored && filterTabsView != null && !filterTabsView.isEmpty()) {
             silentSaveLastFolder(silentCurrentFilterId(), false);
         }
         if (silentScrollBarsHidden) {

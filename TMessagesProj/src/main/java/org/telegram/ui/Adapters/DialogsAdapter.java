@@ -1597,27 +1597,35 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
                 height = 0;
             } else {
                 height = MeasureSpec.getSize(heightMeasureSpec);
+                boolean fromParent = false;
                 if (height == 0) {
                     height = parent.getMeasuredHeight();
+                    fromParent = height > 0;
+                }
+                if (height == 0 && parentFragment != null && parentFragment.getFragmentView() != null) {
+                    height = parentFragment.getFragmentView().getMeasuredHeight();
                 }
                 if (height == 0) {
-                    height = AndroidUtilities.displaySize.y - ActionBar.getCurrentActionBarHeight() - AndroidUtilities.statusBarHeight;
+                    height = AndroidUtilities.displaySize.y + AndroidUtilities.statusBarHeight + AndroidUtilities.navigationBarHeight;
                 }
-                height -= blurOffset;
+                if (fromParent) {
+                    height -= blurOffset;
+                }
                 int cellHeight = AndroidUtilities.dp(SharedConfig.useThreeLinesLayout ? 76 : 70);
                 int dialogsHeight = 0;
                 for (int i = 0; i < size; i++) {
-                    if (itemInternals.get(i).viewType == VIEW_TYPE_DIALOG) {
+                    int vt = itemInternals.get(i).viewType;
+                    if (vt == VIEW_TYPE_DIALOG) {
                         if (itemInternals.get(i).isForumCell && !collapsedView) {
                             dialogsHeight += AndroidUtilities.dp(SharedConfig.useThreeLinesLayout ? 86 : 91);
                         } else {
                             dialogsHeight += cellHeight;
                         }
-                    } else  if (itemInternals.get(i).viewType == VIEW_TYPE_FLICKER) {
+                    } else if (vt == VIEW_TYPE_FLICKER || vt == VIEW_TYPE_SILENT_SPONSORED) {
                         dialogsHeight += cellHeight;
                     }
                 }
-                dialogsHeight += size - 1;
+                dialogsHeight += Math.max(0, size - 2);
                 if (onlineContacts != null) {
                     dialogsHeight += onlineContacts.size() * AndroidUtilities.dp(58) + (onlineContacts.size() - 1) + AndroidUtilities.dp(52);
                 }

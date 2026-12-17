@@ -2411,6 +2411,9 @@ public class MessagesController extends BaseController implements NotificationCe
 
     public void selectDialogFilter(DialogFilter filter, int index) {
         if (selectedDialogFilter[index] == filter) {
+            if (filter != null && filter.dialogs.isEmpty() && !allDialogs.isEmpty()) {
+                sortDialogs(null);
+            }
             return;
         }
         DialogFilter prevFilter = selectedDialogFilter[index];
