@@ -101,6 +101,8 @@ dependencies {
     // 34.19.0 is the last BoM for minSdk 23: BoM 35.x requires minSdk 24 (33.16.0 was the last for Android 5).
     api platform('com.google.firebase:firebase-bom:34.19.0')
     implementation 'com.google.firebase:firebase-messaging'
+    // Firebase Analytics: AdMob User Metrics / Ads ARPU (ad_impression auto-logged with Mobile Ads SDK).
+    implementation 'com.google.firebase:firebase-analytics'
     implementation "com.google.firebase:firebase-pnv"
     implementation 'com.google.firebase:firebase-appindexing:20.0.0'
 
