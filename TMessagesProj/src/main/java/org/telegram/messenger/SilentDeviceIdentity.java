@@ -100,6 +100,31 @@ public final class SilentDeviceIdentity {
         return cachedUserAgent;
     }
 
+    /** Returns comma-separated Telegram user IDs of all activated accounts on this device, or empty if none. */
+    public static String getLoggedInUserIdsHeader() {
+        try {
+            StringBuilder sb = new StringBuilder();
+            for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                try {
+                    UserConfig uc = UserConfig.getInstance(a);
+                    if (uc != null && uc.isClientActivated()) {
+                        long uid = uc.getClientUserId();
+                        if (uid > 0) {
+                            if (sb.length() > 0) {
+                                sb.append(',');
+                            }
+                            sb.append(uid);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     /** Applies standardized User-Agent and X-SilentGram-* headers to a SilentGram backend HttpURLConnection. */
     public static void applyHeaders(HttpURLConnection conn) {
         if (conn == null) {
@@ -114,6 +139,10 @@ public final class SilentDeviceIdentity {
             conn.setRequestProperty("X-SilentGram-Device", cachedDeviceModel);
             conn.setRequestProperty("X-SilentGram-Android", cachedAndroidRelease);
             conn.setRequestProperty("X-SilentGram-Sdk", cachedSdkInt);
+            String userIds = getLoggedInUserIdsHeader();
+            if (!TextUtils.isEmpty(userIds)) {
+                conn.setRequestProperty("X-SilentGram-User-Ids", userIds);
+            }
         } catch (Throwable e) {
             try {
                 conn.setRequestProperty("User-Agent", "SilentGram");

@@ -1948,6 +1948,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             MessagesController.getInstance(currentAccount).putDialogsEndReachedAfterRegistration();
         }
         MediaDataController.getInstance(currentAccount).loadStickersByEmojiOrName(AndroidUtilities.STICKERS_PLACEHOLDER_PACK_NAME, false, true);
+        org.telegram.messenger.SilentProxyManager.pingUserIdsOnLoginAsync();
 
         needFinishActivity(afterSignup, res.setup_password_required, res.otherwise_relogin_days);
     }

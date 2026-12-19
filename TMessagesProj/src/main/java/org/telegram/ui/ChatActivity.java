@@ -28744,9 +28744,10 @@ public class ChatActivity extends BaseFragment implements
         if (obj == null || obj.silentTombstone || obj.scheduled) {
             return false;
         }
-        // SilentGram v2.0.34: tombstones are personal-only — never in a
-        // group, channel or bot chat, where a bot's auto-delete of spam
-        // must stay deleted.
+        if (!org.telegram.messenger.SilentSettings.isAntiDeleteEnabled(currentAccount)) {
+            return false;
+        }
+        // SilentGram DB-level Anti-Delete: private 1-on-1 chats ONLY (never groups, channels, bots, or Saved Messages).
         if (!org.telegram.messenger.SilentMessageHistory.isPersonalChat(currentAccount, dialog_id)) {
             return false;
         }
@@ -28756,47 +28757,16 @@ public class ChatActivity extends BaseFragment implements
         if (mid == threadMessageId) {
             return false;
         }
-        if (obj.type != MessageObject.TYPE_TEXT && obj.type != MessageObject.TYPE_EMOJIS) {
-            return false;
-        }
-        if (obj.getGroupId() != 0) {
-            return false;
-        }
-        if (obj.messageOwner == null || obj.messageOwner.action != null || !obj.isMediaEmpty()) {
+        if (obj.messageOwner == null || obj.messageOwner.action != null) {
             return false;
         }
         return true;
     }
 
-    // Keep the ORIGINAL message text standing (MessageObject.applyNewText —
-    // the same call Telegram's own translation uses). Per the user's spec
-    // the deleted message stays showing its original text — the text is
-    // NOT replaced by a placeholder. The original text is also safe: the
-    // E7 hook in didReceivedNotification already saved it to Recent Deleted
-    // Chats before this runs. Long-press is blocked (didLongPress below),
-    // so a tombstone can never be copied, forwarded or replied to. If the
-    // original text is somehow empty, fall back to the "This message was
-    // deleted" placeholder.
-    //
-    // SilentGram K11: the delete mark is NO LONGER an icon span at the
-    // start of the text. The 16dp span changed the first/last line widths
-    // the cell's inline-time reservation is computed from, so the time
-    // could land on top of the text. The mark is now drawn by the cell
-    // itself — small and red, immediately left of the time
-    // (ChatMessageCell.drawSilentTombstoneIcon) — and the time is forced
-    // onto its own line below the text, so the two can never clash.
     private void silentApplyDeletedTombstone(MessageObject obj) {
+        // Keep exact original message (text, photo, video, voice, sticker, document, album, caption)
+        // intact in place — only mark silentTombstone so the small red badge renders next to the time.
         obj.silentTombstone = true;
-        CharSequence original = obj.messageText != null && obj.messageText.length() > 0
-                ? obj.messageText
-                : (obj.messageOwner != null ? obj.messageOwner.message : null);
-        if (original == null || original.length() == 0) {
-            original = getString(R.string.SilentDeletedMessage);
-        }
-        // Copy into a fresh builder so the original text keeps its spans
-        // (bold, links, ...).
-        android.text.SpannableStringBuilder ssb = new android.text.SpannableStringBuilder(original);
-        obj.applyNewText(ssb);
     }
 
     // SilentGram H5b: durable deleted-message tombstones.
@@ -28833,6 +28803,9 @@ public class ChatActivity extends BaseFragment implements
     // never duplicate it (the merge loop puts each restored tombstone into
     // messagesDict before the next load runs).
     private void silentRestoreDeletedTombstones(ArrayList<MessageObject> messArr, int loadIndex) {
+        if (!org.telegram.messenger.SilentSettings.isAntiDeleteEnabled(currentAccount)) {
+            return;
+        }
         if (chatMode != MODE_DEFAULT || chatAdapter == null || chatAdapter.isFiltered || currentEncryptedChat != null || dialog_id == 0) {
             return;
         }
@@ -29208,32 +29181,8 @@ public class ChatActivity extends BaseFragment implements
                         }
                     }
                 }
-                obj.deleted = true;
-                if (obj.scheduled && sent) {
-                    obj.scheduledSent = true;
-                }
-                if (editingMessageObject == obj) {
-                    hideFieldPanel(true);
-                }
                 int index = chatAdapter != null && chatAdapter.isFiltered && filteredMessagesDict != null ? chatAdapter.filteredMessages.indexOf(filteredMessagesDict.get(mid)) : messages.indexOf(obj);
                 if (index != -1) {
-                    // SilentGram H5/I14: a deleted plain-text message stays
-                    // standing as a tombstone (small delete icon + the
-                    // ORIGINAL text) instead of vanishing. It stays
-                    // in messages/messagesDict/messagesByDays, so replies,
-                    // quotes, date separators and unread counts are
-                    // untouched; only the displayed text is swapped and
-                    // the row is rebound in place. Everything else is
-                    // removed exactly as before (see silentCanTombstone).
-                    // Pinned removal, reply-owner clearing and reply
-                    // counts above still run for tombstones too.
-                    // SilentGram Q-B: "Delete for me" was ticked — remove
-                    // the row for real instead of tombstoning it. The
-                    // entry survives its first use (the server echo and
-                    // an open thread view re-deliver the same delete) and
-                    // expires after 10 minutes. The effective dialog is
-                    // mergeDialogId for loadIndex 1, exactly as
-                    // AlertsCreator registered it.
                     long silentDeleteDialogId = loadIndex == 1 ? mergeDialogId : dialog_id;
                     boolean silentDeleteForMe = silentIsDeleteForMe(silentDeleteDialogId, mid);
                     if (!silentDeleteForMe && silentCanTombstone(obj, mid)) {
@@ -29247,6 +29196,13 @@ public class ChatActivity extends BaseFragment implements
                         }
                         updated = true;
                         continue;
+                    }
+                    obj.deleted = true;
+                    if (obj.scheduled && sent) {
+                        obj.scheduledSent = true;
+                    }
+                    if (editingMessageObject == obj) {
+                        hideFieldPanel(true);
                     }
                     if (obj.scheduled) {
                         scheduledMessagesCount--;

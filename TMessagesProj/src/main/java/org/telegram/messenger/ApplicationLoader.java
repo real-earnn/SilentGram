@@ -321,9 +321,9 @@ public class ApplicationLoader extends Application {
             return;
         }
 
-        // SilentGram: pre-warm message history & migrate legacy keys out of silentgram.xml
-        // off the UI thread. AdMob is lazy-initialized in SilentAdsManager only for non-Premium users.
+        // SilentGram: pre-warm message history & anti-delete SQLite caches off the UI thread.
         SilentMessageHistory.preloadAsync();
+        SilentAntiDeleteStore.getInstance(UserConfig.selectedAccount).preloadAsync();
 
         // AndroidUtilities must be initialized before FileLog
         final String helloWorld = AndroidUtilities.getHelloWorld();

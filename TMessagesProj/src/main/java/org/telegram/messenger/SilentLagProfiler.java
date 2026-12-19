@@ -955,7 +955,7 @@ public class SilentLagProfiler {
                     .append(" | LiteModeFlags=0x").append(Integer.toHexString(LiteMode.getValue()))
                     .append(" | Account=#").append(account)
                     .append(" | Premium=").append(premium)
-                    .append(" | Ghost=").append(SharedSettings.silentGhostMode.get())
+                    .append(" | Ghost=").append(SilentSettings.isGhostModeEnabled(account))
                     .append("\n");
             sb.append("ProxyEnabled=").append(SharedConfig.isProxyEnabled())
                     .append(" | CurrentProxy=").append(proxyDesc)

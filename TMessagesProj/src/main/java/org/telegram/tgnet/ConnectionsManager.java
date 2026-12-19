@@ -424,7 +424,7 @@ public class ConnectionsManager extends BaseController {
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("send request " + object + " with token = " + requestToken);
         }
-        final boolean ghostModeOn = org.telegram.utils.settings.SharedSettings.silentGhostMode.get();
+        final boolean ghostModeOn = org.telegram.messenger.SilentSettings.isGhostModeEnabled(currentAccount);
         if (ghostModeOn) {
             if (object instanceof org.telegram.tgnet.tl.TL_account.updateStatus) {
                 ((org.telegram.tgnet.tl.TL_account.updateStatus) object).offline = true;
@@ -492,7 +492,7 @@ public class ConnectionsManager extends BaseController {
                         FileLog.d("java received " + resp + (error != null ? " error = " + error : "") + " messageId = 0x" + Long.toHexString(requestMsgId));
                         FileLog.dumpResponseAndRequest(currentAccount, object, resp, error, requestMsgId, finalStartRequestTime, requestToken);
                     }
-                    if (ghostForceOfflineAfter && org.telegram.utils.settings.SharedSettings.silentGhostMode.get()) {
+                    if (ghostForceOfflineAfter && org.telegram.messenger.SilentSettings.isGhostModeEnabled(currentAccount)) {
                         sendGhostOfflinePing();
                     }
                     final TLObject finalResponse = resp;
@@ -558,16 +558,23 @@ public class ConnectionsManager extends BaseController {
         sendRequest(req, null);
     }
 
-    /** Immediately mark every activated account offline when Ghost Mode is turned ON. */
+    /** Immediately mark one specific account offline when Ghost Mode is enabled for that account. */
+    public static void sendGhostOfflineForAccount(int account) {
+        try {
+            if (account >= 0 && account < UserConfig.MAX_ACCOUNT_COUNT && UserConfig.getInstance(account).isClientActivated()) {
+                org.telegram.tgnet.tl.TL_account.updateStatus req = new org.telegram.tgnet.tl.TL_account.updateStatus();
+                req.offline = true;
+                getInstance(account).sendRequest(req, null);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Immediately mark every activated account offline that currently has Ghost Mode enabled. */
     public static void sendGhostOfflineForAllAccounts() {
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-            try {
-                if (UserConfig.getInstance(a).isClientActivated()) {
-                    org.telegram.tgnet.tl.TL_account.updateStatus req = new org.telegram.tgnet.tl.TL_account.updateStatus();
-                    req.offline = true;
-                    getInstance(a).sendRequest(req, null);
-                }
-            } catch (Throwable ignored) {
+            if (org.telegram.messenger.SilentSettings.isGhostModeEnabled(a)) {
+                sendGhostOfflineForAccount(a);
             }
         }
     }

@@ -5080,12 +5080,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             if (state == 0) {
                 final TLRPC.TL_messages_checkChatInvite req = new TLRPC.TL_messages_checkChatInvite();
                 req.hash = group;
-                // SilentGram v2.0.42: same 10s unlimited timeout+cancel+resend as
-                // UserNameResolver — a lost checkChatInvite response left the invite
-                // spinner spinning forever. Only an un-acked request is cut and
-                // re-sent (the quick ack cancels the timeout); a real server error
-                // still fails fast with the existing error UI. Cancelled from the
-                // progress dialog via cancelRunnable below.
+                // SilentGram: 4.5s pre-ack stall rotation + 7s post-ack response deadline (max 4 attempts)
+                // so a stalled MTProxy or dropped response never spins the invite dialog forever.
                 final int[] inviteAttemptId = new int[]{0};
                 final boolean[] inviteCanceled = new boolean[]{false};
                 final Runnable[] inviteTimeoutRunnable = new Runnable[]{null};
@@ -5103,12 +5099,31 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                     }
                     inviteAttemptId[0]++;
                     final int inviteAttempt = inviteAttemptId[0];
+                    final boolean[] inviteAcked = new boolean[]{false};
                     inviteTimeoutRunnable[0] = () -> {
                         if (inviteCanceled[0] || inviteAttemptId[0] != inviteAttempt) {
                             return;
                         }
-                        FileLog.d("checkChatInvite timeout, retrying attempt=" + (inviteAttempt + 1));
                         ConnectionsManager.getInstance(intentAccount).cancelRequest(requestId[0], true);
+                        if (inviteAttempt >= 4) {
+                            FileLog.d("SilentGram: checkChatInvite timed out after 4 attempts");
+                            inviteCanceled[0] = true;
+                            try {
+                                dismissLoading.run();
+                            } catch (Exception ignored) {
+                            }
+                            if (!LaunchActivity.this.isFinishing()) {
+                                BaseFragment last = getSafeLastFragment();
+                                if (last != null) {
+                                    BulletinFactory.of(last).createErrorBulletin(LocaleController.getString(R.string.ErrorOccurred)).show();
+                                }
+                            }
+                            return;
+                        }
+                        if (!inviteAcked[0]) {
+                            org.telegram.messenger.SilentProxyManager.notifyInteractiveRpcStall("check_invite");
+                        }
+                        FileLog.d("SilentGram: checkChatInvite timeout (acked=" + inviteAcked[0] + "), retrying attempt=" + (inviteAttempt + 1));
                         sendInviteRequest[0].run();
                     };
                     requestId[0] = ConnectionsManager.getInstance(intentAccount).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
@@ -5132,32 +5147,48 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                                 args.putLong("chat_id", invite.chat.id);
                                 if (mainFragmentsStack.isEmpty() || MessagesController.getInstance(intentAccount).checkCanOpenChat(args, mainFragmentsStack.get(mainFragmentsStack.size() - 1))) {
                                     boolean[] canceled = new boolean[1];
-                                    progressDialog.setOnCancelListener(dialog -> canceled[0] = true);
+                                    boolean[] opened = new boolean[1];
+                                    Runnable openChatNow = () -> {
+                                        if (opened[0] || canceled[0] || LaunchActivity.this.isFinishing()) {
+                                            return;
+                                        }
+                                        opened[0] = true;
+                                        try {
+                                            dismissLoading.run();
+                                        } catch (Exception e) {
+                                            FileLog.e(e);
+                                        }
+                                        ChatActivity fragment = new ChatActivity(args);
+                                        if (invite instanceof TLRPC.TL_chatInvitePeek) {
+                                            fragment.setChatInvite(invite);
+                                        }
+                                        getActionBarLayout().presentFragment(fragment);
+                                    };
+                                    progressDialog.setOnCancelListener(dialog -> {
+                                        canceled[0] = true;
+                                        AndroidUtilities.cancelRunOnUIThread(openChatNow);
+                                    });
                                     if (invite.chat.forum) {
                                         Bundle bundle = new Bundle();
                                         bundle.putLong("chat_id", invite.chat.id);
                                         presentFragment(TopicsFragment.getTopicsOrChat(this, bundle));
                                     } else {
+                                        // SilentGram: 3.5s safety fallback if ensureMessagesLoaded stalls over MTProxy.
+                                        AndroidUtilities.runOnUIThread(openChatNow, 3500L);
                                         MessagesController.getInstance(intentAccount).ensureMessagesLoaded(-invite.chat.id, 0, new MessagesController.MessagesLoadedCallback() {
                                             @Override
                                             public void onMessagesLoaded(boolean fromCache) {
-                                                try {
-                                                    dismissLoading.run();
-                                                } catch (Exception e) {
-                                                    FileLog.e(e);
-                                                }
-                                                if (canceled[0]) {
-                                                    return;
-                                                }
-                                                ChatActivity fragment = new ChatActivity(args);
-                                                if (invite instanceof TLRPC.TL_chatInvitePeek) {
-                                                    fragment.setChatInvite(invite);
-                                                }
-                                                getActionBarLayout().presentFragment(fragment);
+                                                AndroidUtilities.cancelRunOnUIThread(openChatNow);
+                                                openChatNow.run();
                                             }
 
                                             @Override
                                             public void onError() {
+                                                AndroidUtilities.cancelRunOnUIThread(openChatNow);
+                                                if (opened[0]) {
+                                                    return;
+                                                }
+                                                opened[0] = true;
                                                 if (!LaunchActivity.this.isFinishing()) {
                                                     BaseFragment fragment = mainFragmentsStack.get(mainFragmentsStack.size() - 1);
                                                     AlertsCreator.showSimpleAlert(fragment, LocaleController.getString(R.string.JoinToGroupErrorNotExist));
@@ -5202,9 +5233,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                         } else {
                             AlertDialog.Builder builder = new AlertDialog.Builder(LaunchActivity.this);
                             builder.setTitle(LocaleController.getString(R.string.AppName));
-                            if (error.text.startsWith("FLOOD_WAIT")) {
+                            if (error != null && error.text != null && error.text.startsWith("FLOOD_WAIT")) {
                                 builder.setMessage(LocaleController.getString(R.string.FloodWait));
-                            } else if (error.text.startsWith("INVITE_HASH_EXPIRED")) {
+                            } else if (error != null && error.text != null && error.text.startsWith("INVITE_HASH_EXPIRED")) {
                                 builder.setTitle(LocaleController.getString(R.string.ExpiredLink));
                                 builder.setMessage(LocaleController.getString(R.string.InviteExpired));
                             } else {
@@ -5223,23 +5254,19 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                         }
                     }
                     }), () -> AndroidUtilities.runOnUIThread(() -> {
-                        if (inviteAttemptId[0] == inviteAttempt && inviteTimeoutRunnable[0] != null) {
+                        if (!inviteCanceled[0] && inviteAttemptId[0] == inviteAttempt && inviteTimeoutRunnable[0] != null) {
+                            inviteAcked[0] = true;
                             AndroidUtilities.cancelRunOnUIThread(inviteTimeoutRunnable[0]);
-                            inviteTimeoutRunnable[0] = null;
+                            AndroidUtilities.runOnUIThread(inviteTimeoutRunnable[0], 7000L);
                         }
                     }), ConnectionsManager.RequestFlagFailOnServerErrors | ConnectionsManager.RequestFlagNeedQuickAck);
-                AndroidUtilities.runOnUIThread(inviteTimeoutRunnable[0], LINK_INVITE_TIMEOUT_MS);
+                    AndroidUtilities.runOnUIThread(inviteTimeoutRunnable[0], 4500L);
                 };
                 sendInviteRequest[0].run();
             } else if (state == 1) {
                 TLRPC.TL_messages_importChatInvite req = new TLRPC.TL_messages_importChatInvite();
                 req.hash = group;
-                // SilentGram v2.0.42: same 10s unlimited timeout+cancel+resend as
-                // checkChatInvite above — a lost importChatInvite response left the
-                // join spinner spinning forever. Only an un-acked request is cut
-                // and re-sent; a real server error still fails fast. Uses plain
-                // sendRequest (not sendRequestTyped) because only sendRequest
-                // exposes the quick-ack delegate.
+                // SilentGram: 4.5s pre-ack stall rotation + 7s post-ack response deadline (max 4 attempts).
                 final int[] importAttemptId = new int[]{0};
                 final boolean[] importCanceled = new boolean[]{false};
                 final Runnable[] importTimeoutRunnable = new Runnable[]{null};
@@ -5257,12 +5284,31 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                     }
                     importAttemptId[0]++;
                     final int importAttempt = importAttemptId[0];
+                    final boolean[] importAcked = new boolean[]{false};
                     importTimeoutRunnable[0] = () -> {
                         if (importCanceled[0] || importAttemptId[0] != importAttempt) {
                             return;
                         }
-                        FileLog.d("importChatInvite timeout, retrying attempt=" + (importAttempt + 1));
                         ConnectionsManager.getInstance(intentAccount).cancelRequest(requestId[0], true);
+                        if (importAttempt >= 4) {
+                            FileLog.d("SilentGram: importChatInvite timed out after 4 attempts");
+                            importCanceled[0] = true;
+                            try {
+                                dismissLoading.run();
+                            } catch (Exception ignored) {
+                            }
+                            if (!LaunchActivity.this.isFinishing()) {
+                                BaseFragment last = getSafeLastFragment();
+                                if (last != null) {
+                                    BulletinFactory.of(last).createErrorBulletin(LocaleController.getString(R.string.ErrorOccurred)).show();
+                                }
+                            }
+                            return;
+                        }
+                        if (!importAcked[0]) {
+                            org.telegram.messenger.SilentProxyManager.notifyInteractiveRpcStall("import_invite");
+                        }
+                        FileLog.d("SilentGram: importChatInvite timeout (acked=" + importAcked[0] + "), retrying attempt=" + (importAttempt + 1));
                         sendImportRequest[0].run();
                     };
                     requestId[0] = ConnectionsManager.getInstance(intentAccount).sendRequest(req, (response, error) -> {
@@ -5316,9 +5362,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                             } else {
                                 AlertDialog.Builder builder = new AlertDialog.Builder(LaunchActivity.this);
                                 builder.setTitle(LocaleController.getString(R.string.AppName));
-                                if (error.text.startsWith("FLOOD_WAIT")) {
+                                if (error.text != null && error.text.startsWith("FLOOD_WAIT")) {
                                     builder.setMessage(LocaleController.getString(R.string.FloodWait));
-                                } else if (error.text.equals("USERS_TOO_MUCH")) {
+                                } else if ("USERS_TOO_MUCH".equals(error.text)) {
                                     builder.setMessage(LocaleController.getString(R.string.JoinToGroupErrorFull));
                                 } else {
                                     builder.setMessage(LocaleController.getString(R.string.JoinToGroupErrorNotExist));
@@ -5329,12 +5375,13 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                         }
                     });
                     }, () -> AndroidUtilities.runOnUIThread(() -> {
-                        if (importAttemptId[0] == importAttempt && importTimeoutRunnable[0] != null) {
+                        if (!importCanceled[0] && importAttemptId[0] == importAttempt && importTimeoutRunnable[0] != null) {
+                            importAcked[0] = true;
                             AndroidUtilities.cancelRunOnUIThread(importTimeoutRunnable[0]);
-                            importTimeoutRunnable[0] = null;
+                            AndroidUtilities.runOnUIThread(importTimeoutRunnable[0], 7000L);
                         }
                     }), ConnectionsManager.RequestFlagFailOnServerErrors | ConnectionsManager.RequestFlagNeedQuickAck);
-                AndroidUtilities.runOnUIThread(importTimeoutRunnable[0], LINK_INVITE_TIMEOUT_MS);
+                    AndroidUtilities.runOnUIThread(importTimeoutRunnable[0], 4500L);
                 };
                 sendImportRequest[0].run();
             }

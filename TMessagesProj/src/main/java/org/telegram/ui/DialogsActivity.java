@@ -3021,7 +3021,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         // the drawable, so only re-assert it there.
         if (!onlySelect && folderId == 0 && communityId == 0 && !searchIsShowed && actionBar != null && !actionBar.isActionModeShowed() && statusDrawable != null) {
             String title = silentBrand(getString(R.string.AppName));
-            if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()) {
+            if (org.telegram.messenger.SilentSettings.isGhostModeEnabled(currentAccount)) {
                 title = title + " \uD83D\uDC7B";
             }
             actionBar.setTitle(title, statusDrawable);
@@ -6969,7 +6969,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void setSilentTopHeaderHidden(boolean hidden) {
-        if (onlySelect || folderId != 0 || communityId != 0 || initialDialogsType != DIALOGS_TYPE_DEFAULT) {
+        if (!org.telegram.messenger.SilentSettings.isAutoHideBarsEnabled()
+                || onlySelect || folderId != 0 || communityId != 0 || initialDialogsType != DIALOGS_TYPE_DEFAULT) {
             hidden = false;
         }
         if (searching || (actionBar != null && actionBar.isActionModeShowed())) {
@@ -7018,7 +7019,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void setSilentScrollBarsHidden(boolean hidden) {
-        if (onlySelect || folderId != 0 || communityId != 0 || initialDialogsType != DIALOGS_TYPE_DEFAULT) {
+        if (!org.telegram.messenger.SilentSettings.isAutoHideBarsEnabled()
+                || onlySelect || folderId != 0 || communityId != 0 || initialDialogsType != DIALOGS_TYPE_DEFAULT) {
             hidden = false;
         }
         if (searching) {
@@ -14299,13 +14301,13 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             }
             return false;
         });
-        // SilentGram: 1-tap Ghost Mode ON/OFF in Quick Actions menu.
-        final boolean ghostOn = org.telegram.utils.settings.SharedSettings.silentGhostMode.get();
+        // SilentGram: 1-tap per-account Ghost Mode ON/OFF in Quick Actions menu.
+        final boolean ghostOn = org.telegram.messenger.SilentSettings.isGhostModeEnabled(currentAccount);
         io.add(R.drawable.msg_secret, getString(ghostOn ? R.string.SilentGhostModeOn : R.string.SilentGhostModeOff), () -> {
-            boolean next = !org.telegram.utils.settings.SharedSettings.silentGhostMode.get();
-            org.telegram.utils.settings.SharedSettings.silentGhostMode.set(next);
+            boolean next = !org.telegram.messenger.SilentSettings.isGhostModeEnabled(currentAccount);
+            org.telegram.messenger.SilentSettings.setGhostModeEnabled(currentAccount, next);
             if (next) {
-                org.telegram.tgnet.ConnectionsManager.sendGhostOfflineForAllAccounts();
+                org.telegram.tgnet.ConnectionsManager.sendGhostOfflineForAccount(currentAccount);
             }
             updateStatus(UserConfig.getInstance(currentAccount).getCurrentUser(), false);
             if (getParentActivity() != null) {

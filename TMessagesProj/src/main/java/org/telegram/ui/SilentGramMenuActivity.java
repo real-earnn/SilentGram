@@ -20,6 +20,7 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SilentFloatingWindow;
+import org.telegram.messenger.SilentSettings;
 import org.telegram.messenger.SilentToast;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_account;
@@ -41,16 +42,30 @@ import java.util.List;
  * SilentGram Features Hub (opened from Settings → SilentGram Features).
  *
  * Cleanly categorized into:
- *   1. Privacy & Control (Ghost Mode, Chat Lock, Confirm Before Call)
- *   2. Chats & Media (Double-Tap Reaction emoji panel, Download Boost,
+ *   1. Privacy & Control (Per-Account Ghost Mode, Anti-Delete, Edit History, Chat Lock, Confirm Before Call)
+ *   2. Appearance & UI (Change Font, Change Theme, Auto-Hide Bars on Scroll)
+ *   3. Chats & Media (Double-Tap Reaction emoji panel, Download Boost,
  *      Hybrid Offline Voice-to-Text, Video Gestures, Auto-Download, Scheduled)
- *   3. Tools & Power Features (Bot API Tester, Templates, Notes, Deleted Chats, History)
- *   4. Developer (standalone VIP Developer page entry)
+ *   4. Tools & Power Features (Bot API Tester, Templates, Notes)
+ *   5. Developer (standalone VIP Developer page entry)
  */
 public class SilentGramMenuActivity extends BaseFragment {
 
     private SelectAnimatedEmojiDialog.SelectAnimatedEmojiDialogWindow selectAnimatedEmojiDialog;
     private DoubleTapReactionRow doubleTapReactionRow;
+    private TextView fontValueView;
+    private TextView themeValueView;
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (fontValueView != null) {
+            fontValueView.setText(SilentAppearanceActivity.getCurrentFontDisplayName());
+        }
+        if (themeValueView != null) {
+            themeValueView.setText(SilentAppearanceActivity.getCurrentThemeDisplayName());
+        }
+    }
 
     @Override
     public View createView(Context context) {
@@ -81,24 +96,36 @@ public class SilentGramMenuActivity extends BaseFragment {
         // 0. Branded SilentGram Header Card.
         addBrandingHeader(content, context);
 
-        // 1. Privacy & Control.
+        // 1. Privacy & Control (per-account isolation for Ghost Mode, Anti-Delete & Edit History).
         addSectionTitle(content, context, LocaleController.getString(R.string.SilentSectionPrivacy));
         LinearLayout privacyCard = createSectionCard(content, context);
         addToggleRow(privacyCard, context,
                 0xFF6D28D9, R.drawable.msg_secret,
                 LocaleController.getString(R.string.SilentGhostModeTitle),
                 LocaleController.getString(R.string.SilentGhostModeSub),
-                SharedSettings.silentGhostMode.get(),
+                SilentSettings.isGhostModeEnabled(currentAccount),
                 checked -> {
-                    SharedSettings.silentGhostMode.set(checked);
+                    SilentSettings.setGhostModeEnabled(currentAccount, checked);
                     if (checked) {
-                        org.telegram.tgnet.ConnectionsManager.sendGhostOfflineForAllAccounts();
+                        org.telegram.tgnet.ConnectionsManager.sendGhostOfflineForAccount(currentAccount);
                     }
                     if (getParentActivity() != null) {
                         SilentToast.show(getParentActivity(), LocaleController.getString(
                                 checked ? R.string.SilentGhostModeEnabledToast : R.string.SilentGhostModeDisabledToast));
                     }
                 }, true);
+        addToggleRow(privacyCard, context,
+                0xFFDC2626, R.drawable.msg_delete,
+                LocaleController.getString(R.string.SilentAntiDeleteTitle),
+                LocaleController.getString(R.string.SilentAntiDeleteSub),
+                SilentSettings.isAntiDeleteEnabled(currentAccount),
+                checked -> SilentSettings.setAntiDeleteEnabled(currentAccount, checked), true);
+        addToggleRow(privacyCard, context,
+                0xFFD97706, R.drawable.msg_edit,
+                LocaleController.getString(R.string.SilentEditHistoryTitle),
+                LocaleController.getString(R.string.SilentEditHistorySub),
+                SilentSettings.isEditHistoryEnabled(currentAccount),
+                checked -> SilentSettings.setEditHistoryEnabled(currentAccount, checked), true);
         addNavRow(privacyCard, context,
                 0xFF2563EB, R.drawable.msg_secret,
                 LocaleController.getString(R.string.SilentChatLockTitle),
@@ -111,7 +138,37 @@ public class SilentGramMenuActivity extends BaseFragment {
                 SharedSettings.silentConfirmCall.get(),
                 SharedSettings.silentConfirmCall::set, false);
 
-        // 2. Chats & Media.
+        // 2. Appearance & UI (VIP Fonts, VIP Themes, Auto-Hide Bars on Scroll).
+        addSectionTitle(content, context, LocaleController.getString(R.string.SilentSectionAppearance));
+        LinearLayout appearanceCard = createSectionCard(content, context);
+        final TextView[] fontValRef = new TextView[1];
+        addValueRow(appearanceCard, context,
+                0xFF8B5CF6, R.drawable.msg_edit,
+                LocaleController.getString(R.string.SilentChangeFontTitle),
+                LocaleController.getString(R.string.SilentChangeFontSub),
+                SilentAppearanceActivity.getCurrentFontDisplayName(),
+                fontValRef,
+                () -> presentFragment(new SilentAppearanceActivity(SilentAppearanceActivity.MODE_FONTS)), true);
+        fontValueView = fontValRef[0];
+
+        final TextView[] themeValRef = new TextView[1];
+        addValueRow(appearanceCard, context,
+                0xFF0EA5E9, R.drawable.msg_theme,
+                LocaleController.getString(R.string.SilentChangeThemeTitle),
+                LocaleController.getString(R.string.SilentChangeThemeSub),
+                SilentAppearanceActivity.getCurrentThemeDisplayName(),
+                themeValRef,
+                () -> presentFragment(new SilentAppearanceActivity(SilentAppearanceActivity.MODE_THEMES)), true);
+        themeValueView = themeValRef[0];
+
+        addToggleRow(appearanceCard, context,
+                0xFF0891B2, R.drawable.msg_viewintopic,
+                LocaleController.getString(R.string.SilentAutoHideBarsTitle),
+                LocaleController.getString(R.string.SilentAutoHideBarsSub),
+                SilentSettings.isAutoHideBarsEnabled(),
+                SilentSettings::setAutoHideBarsEnabled, false);
+
+        // 3. Chats & Media.
         addSectionTitle(content, context, LocaleController.getString(R.string.SilentSectionChatsMedia));
         LinearLayout mediaCard = createSectionCard(content, context);
 
@@ -159,7 +216,7 @@ public class SilentGramMenuActivity extends BaseFragment {
                 LocaleController.getString(R.string.SilentMenuScheduledSub),
                 () -> presentFragment(new SilentScheduledActivity()), false);
 
-        // 3. Tools & Power Features.
+        // 4. Tools & Power Features.
         addSectionTitle(content, context, LocaleController.getString(R.string.SilentSectionTools));
         LinearLayout toolsCard = createSectionCard(content, context);
         addNavRow(toolsCard, context,
@@ -178,7 +235,7 @@ public class SilentGramMenuActivity extends BaseFragment {
                 LocaleController.getString(R.string.SilentMenuNotesSub),
                 () -> presentFragment(new SilentNotesActivity()), false);
 
-        // 4. Developer — standalone section right below Tools.
+        // 5. Developer — standalone section right below Tools.
         addSectionTitle(content, context, LocaleController.getString(R.string.SilentSectionDeveloper));
         LinearLayout devCard = createSectionCard(content, context);
         addNavRow(devCard, context,

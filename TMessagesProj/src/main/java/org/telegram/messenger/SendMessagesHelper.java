@@ -146,9 +146,12 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     private final HashMap<String, Boolean> waitingForCallback = new HashMap<>();
     private final HashMap<String, List<String>> waitingForCallbackMap = new HashMap<>();
 
-    // SilentGram: retry every bot callback forever on a 10s timeout without server ack,
-    // until the user cancels (chat closed, message edited, logout) or the bot answers.
-    private static final long BOT_CALLBACK_TIMEOUT_MS = 10000;
+    // SilentGram: fast pre-ack stall detection (4.5s -> rotate proxy & retry up to 3x)
+    // plus a 12s post-ack response timeout so a stalled proxy/bot NEVER leaves an inline
+    // button spinning forever. All botCallbackStates mutations stay on the UI thread.
+    private static final long BOT_CALLBACK_PRE_ACK_TIMEOUT_MS = 4500L;
+    private static final long BOT_CALLBACK_POST_ACK_TIMEOUT_MS = 12000L;
+    private static final int BOT_CALLBACK_MAX_ATTEMPTS = 3;
 
     private static class BotCallbackState {
         TLObject request;
@@ -157,6 +160,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         int attempts;
         int attemptId;
         int reqId;
+        boolean acked;
         Runnable timeoutRunnable;
     }
 
@@ -173,9 +177,10 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         }
         state.attempts++;
         state.attemptId++;
+        state.acked = false;
         final int attemptId = state.attemptId;
         final BotCallbackState finalState = state;
-        state.reqId = getConnectionsManager().sendRequest(request, (response, error) -> {
+        state.reqId = getConnectionsManager().sendRequest(request, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
             BotCallbackState current = botCallbackStates.get(key);
             if (current != finalState || finalState.attemptId != attemptId) {
                 return;
@@ -183,20 +188,22 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             cancelBotCallbackTimeout(finalState);
             botCallbackStates.remove(key);
             delegate.run(response, error);
-        }, () -> AndroidUtilities.runOnUIThread(() -> {
+        }), () -> AndroidUtilities.runOnUIThread(() -> {
             BotCallbackState current = botCallbackStates.get(key);
             if (current != finalState || finalState.attemptId != attemptId) {
                 return;
             }
-            cancelBotCallbackTimeout(finalState);
+            finalState.acked = true;
+            // QuickAck only means proxy/DC accepted the packet — keep a 12s response deadline!
+            scheduleBotCallbackTimeout(key, finalState, BOT_CALLBACK_POST_ACK_TIMEOUT_MS);
         }), ConnectionsManager.RequestFlagFailOnServerErrors | ConnectionsManager.RequestFlagNeedQuickAck);
-        scheduleBotCallbackTimeout(key, state);
+        scheduleBotCallbackTimeout(key, state, BOT_CALLBACK_PRE_ACK_TIMEOUT_MS);
     }
 
-    private void scheduleBotCallbackTimeout(final String key, final BotCallbackState state) {
+    private void scheduleBotCallbackTimeout(final String key, final BotCallbackState state, long delayMs) {
         cancelBotCallbackTimeout(state);
         state.timeoutRunnable = () -> onBotCallbackTimeout(key, state);
-        AndroidUtilities.runOnUIThread(state.timeoutRunnable, BOT_CALLBACK_TIMEOUT_MS);
+        AndroidUtilities.runOnUIThread(state.timeoutRunnable, delayMs);
     }
 
     private void cancelBotCallbackTimeout(BotCallbackState state) {
@@ -210,9 +217,29 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         if (botCallbackStates.get(key) != state) {
             return;
         }
-        FileLog.d("bot callback timeout, retrying key=" + key + " attempt=" + (state.attempts + 1));
         getConnectionsManager().cancelRequest(state.reqId, true);
-        sendBotCallbackRequest(key, state.keys, state.request, state.delegate);
+        if (!state.acked && state.attempts < BOT_CALLBACK_MAX_ATTEMPTS) {
+            FileLog.d("SilentGram: bot callback pre-ack stall, rotating proxy & retrying key=" + key + " attempt=" + (state.attempts + 1));
+            SilentProxyManager.notifyInteractiveRpcStall("bot_callback");
+            sendBotCallbackRequest(key, state.keys, state.request, state.delegate);
+            return;
+        }
+        if (state.acked && state.attempts < 2) {
+            FileLog.d("SilentGram: bot callback post-ack timeout, retrying once key=" + key);
+            sendBotCallbackRequest(key, state.keys, state.request, state.delegate);
+            return;
+        }
+        FileLog.d("SilentGram: bot callback timed out, unlocking button key=" + key);
+        cancelBotCallbackTimeout(state);
+        botCallbackStates.remove(key);
+        if (state.keys != null) {
+            state.keys.remove(key);
+        }
+        waitingForCallback.remove(key);
+        TLRPC.TL_error err = new TLRPC.TL_error();
+        err.code = 504;
+        err.text = "BOT_RESPONSE_TIMEOUT";
+        state.delegate.run(null, err);
     }
 
     public void cancelBotCallback(String key) {

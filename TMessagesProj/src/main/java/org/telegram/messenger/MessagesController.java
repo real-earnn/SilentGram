@@ -4472,6 +4472,8 @@ public class MessagesController extends BaseController implements NotificationCe
             unconfirmedAuthController.cleanup();
         }
         SimBindController.getInstance(currentAccount).cleanup();
+        SilentAntiDeleteStore.getInstance(currentAccount).cleanup();
+        SilentSettings.clearAccountCaches(currentAccount);
 
         showFiltersTooltip = false;
 
@@ -7530,6 +7532,15 @@ public class MessagesController extends BaseController implements NotificationCe
         if ((messages == null || messages.isEmpty()) && taskId == 0) {
             return;
         }
+        if (taskId == 0 && !scheduled && !quickReplies && !welcomeMessages && messages != null && dialogId != 0) {
+            SilentAntiDeleteStore store = SilentAntiDeleteStore.getInstance(currentAccount);
+            for (int a = 0, N = messages.size(); a < N; a++) {
+                Integer mid = messages.get(a);
+                if (mid != null && mid > 0) {
+                    store.removeMessage(dialogId, mid);
+                }
+            }
+        }
         ArrayList<Integer> toSend = null;
         long channelId;
         if (taskId == 0) {
@@ -8207,6 +8218,9 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public void deleteDialog(final long did, int onlyHistory, boolean revoke) {
+        if (onlyHistory != 3 && did != 0) {
+            SilentAntiDeleteStore.getInstance(currentAccount).clearDialog(did);
+        }
         deleteDialog(did, 1, onlyHistory, 0, revoke, null, 0);
     }
 
@@ -8738,7 +8752,7 @@ public class MessagesController extends BaseController implements NotificationCe
         SimBindController.getInstance(currentAccount).onTimerTick();
 
         if (getUserConfig().isClientActivated()) {
-            if (!ignoreSetOnline && !org.telegram.utils.settings.SharedSettings.silentGhostMode.get() && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
+            if (!ignoreSetOnline && !SilentSettings.isGhostModeEnabled(currentAccount) && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
                 if (ApplicationLoader.mainInterfacePausedStageQueueTime != 0 && Math.abs(ApplicationLoader.mainInterfacePausedStageQueueTime - System.currentTimeMillis()) > 1000) {
                     if (statusSettingState != 1 && (lastStatusUpdateTime == 0 || Math.abs(System.currentTimeMillis() - lastStatusUpdateTime) >= 55000 || offlineSent)) {
                         statusSettingState = 1;
@@ -8765,7 +8779,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 }
             } else if (statusSettingState != 2 && (
                     (!offlineSent && Math.abs(System.currentTimeMillis() - getConnectionsManager().getPauseTime()) >= 2000)
-                    || (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()
+                    || (SilentSettings.isGhostModeEnabled(currentAccount)
                         && (lastStatusUpdateTime == 0 || Math.abs(System.currentTimeMillis() - lastStatusUpdateTime) >= 45000)))) {
                 statusSettingState = 2;
                 if (statusRequest != 0) {
@@ -9615,7 +9629,7 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public boolean sendTyping(long dialogId, long threadMsgId, int action, String emojicon, int classGuid) {
-        if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()) {
+        if (SilentSettings.isGhostModeEnabled(currentAccount)) {
             return false;
         }
         if (action < 0 || action >= sendingTypings.length || dialogId == 0) {
@@ -12326,18 +12340,23 @@ public class MessagesController extends BaseController implements NotificationCe
                             FileLog.d("checkLastDialogMessage for " + dialog.id + " has not message");
                         }
                         if (getMediaDataController().getDraft(dialog.id, 0) == null) {
-                            TLRPC.Dialog currentDialog = dialogs_dict.get(dialog.id);
-                            if (currentDialog == null) {
-                                if (BuildVars.LOGS_ENABLED) {
-                                    FileLog.d("checkLastDialogMessage for " + dialog.id + " current dialog not found");
-                                }
-                                getMessagesStorage().isDialogHasTopMessage(dialog.id, () -> deleteDialog(dialog.id, 3));
-                            } else {
-                                if (BuildVars.LOGS_ENABLED) {
-                                    FileLog.d("checkLastDialogMessage for " + dialog.id + " current dialog top message " + currentDialog.top_message);
-                                }
-                                if (currentDialog.top_message == 0) {
-                                    deleteDialog(dialog.id, 3);
+                            boolean silentPreserveDialog = SilentSettings.isAntiDeleteEnabled(currentAccount)
+                                    && SilentMessageHistory.isPersonalChat(currentAccount, dialog.id)
+                                    && SilentAntiDeleteStore.getInstance(currentAccount).hasDeletedMessages(dialog.id);
+                            if (!silentPreserveDialog) {
+                                TLRPC.Dialog currentDialog = dialogs_dict.get(dialog.id);
+                                if (currentDialog == null) {
+                                    if (BuildVars.LOGS_ENABLED) {
+                                        FileLog.d("checkLastDialogMessage for " + dialog.id + " current dialog not found");
+                                    }
+                                    getMessagesStorage().isDialogHasTopMessage(dialog.id, () -> deleteDialog(dialog.id, 3));
+                                } else {
+                                    if (BuildVars.LOGS_ENABLED) {
+                                        FileLog.d("checkLastDialogMessage for " + dialog.id + " current dialog top message " + currentDialog.top_message);
+                                    }
+                                    if (currentDialog.top_message == 0) {
+                                        deleteDialog(dialog.id, 3);
+                                    }
                                 }
                             }
                         }
@@ -12714,7 +12733,7 @@ public class MessagesController extends BaseController implements NotificationCe
         getMessagesStorage().markMessagesContentAsRead(dialogId, arrayList, 0, 0);
         getNotificationCenter().postNotificationName(NotificationCenter.messagesReadContent, dialogId, arrayList);
         // SilentGram Ghost Mode: clear locally for our own view, but do NOT notify Telegram's servers.
-        if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()
+        if (SilentSettings.isGhostModeEnabled(currentAccount)
                 && dialogId != getUserConfig().getClientUserId()) {
             return;
         }
@@ -12746,7 +12765,7 @@ public class MessagesController extends BaseController implements NotificationCe
 
     public void markMentionMessageAsRead(int mid, long channelId, long did) {
         getMessagesStorage().markMentionMessageAsRead(-channelId, mid, did);
-        if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()
+        if (SilentSettings.isGhostModeEnabled(currentAccount)
                 && did != getUserConfig().getClientUserId()) {
             return;
         }
@@ -12874,7 +12893,7 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     private void completeReadTask(ReadTask task) {
-        if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()
+        if (SilentSettings.isGhostModeEnabled(currentAccount)
                 && task != null && task.dialogId != getUserConfig().getClientUserId()) {
             return;
         }
@@ -12984,7 +13003,7 @@ public class MessagesController extends BaseController implements NotificationCe
             return;
         }
         getMessagesStorage().resetMentionsCount(dialogId, topicId, 0);
-        if (org.telegram.utils.settings.SharedSettings.silentGhostMode.get()) {
+        if (SilentSettings.isGhostModeEnabled(currentAccount)) {
             return;
         }
         TLRPC.TL_messages_readMentions req = new TLRPC.TL_messages_readMentions();
@@ -12997,7 +13016,7 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public void markDialogAsRead(long dialogId, int maxPositiveId, int maxNegativeId, int maxDate, boolean popup, long threadId, int countDiff, boolean readNow, int scheduledCount) {
-        final boolean silentGhostActive = org.telegram.utils.settings.SharedSettings.silentGhostMode.get()
+        final boolean silentGhostActive = SilentSettings.isGhostModeEnabled(currentAccount)
                 && dialogId != getUserConfig().getClientUserId();
         boolean createReadTask;
 
@@ -18362,7 +18381,9 @@ public class MessagesController extends BaseController implements NotificationCe
                 for (int a = 0, size2 = messageObjects.size(); a < size2; a++) {
                     messagesRes.messages.add(messageObjects.get(a).messageOwner);
                 }
-                getMessagesStorage().putMessages(messagesRes, editingMessages.keyAt(b), -2, 0, false, 0, 0);
+                long editDialogId = editingMessages.keyAt(b);
+                getMessagesStorage().captureSilentEditHistory(editDialogId, messagesRes.messages);
+                getMessagesStorage().putMessages(messagesRes, editDialogId, -2, 0, false, 0, 0);
             }
             LongSparseArray<ArrayList<MessageObject>> editingMessagesFinal = editingMessages;
             getMessagesStorage().getStorageQueue().postRunnable(() -> AndroidUtilities.runOnUIThread(() -> {
@@ -19723,7 +19744,12 @@ public class MessagesController extends BaseController implements NotificationCe
                                 if (BuildVars.LOGS_ENABLED) {
                                     FileLog.d("mark messages " + obj.getId() + " deleted");
                                 }
-                                obj.deleted = true;
+                                if (SilentSettings.isAntiDeleteEnabled(currentAccount)
+                                        && SilentMessageHistory.isPersonalChat(currentAccount, obj.getDialogId())) {
+                                    obj.silentTombstone = true;
+                                } else {
+                                    obj.deleted = true;
+                                }
                             }
                         }
                     } else {
@@ -19832,7 +19858,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 long key = deletedMessages.keyAt(a);
                 ArrayList<Integer> arrayList = deletedMessages.valueAt(a);
                 getMessagesStorage().getStorageQueue().postRunnable(() -> {
-                    ArrayList<Long> dialogIds = getMessagesStorage().markMessagesAsDeleted(key, arrayList, false, true, 0, 0);
+                    ArrayList<Long> dialogIds = getMessagesStorage().markMessagesAsDeletedRemote(key, arrayList, false, true, 0, 0);
                     getMessagesStorage().updateDialogsWithDeletedMessages(key, -key, arrayList, dialogIds);
                 });
             }

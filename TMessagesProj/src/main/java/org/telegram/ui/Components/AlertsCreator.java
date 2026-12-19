@@ -7743,8 +7743,11 @@ public class AlertsCreator {
         if (ids == null || ids.isEmpty()) {
             return;
         }
+        org.telegram.messenger.SilentAntiDeleteStore store = org.telegram.messenger.SilentAntiDeleteStore.getInstance(UserConfig.selectedAccount);
         for (int a = 0; a < ids.size(); a++) {
-            org.telegram.messenger.SilentMessageHistory.removeEntry(dialogId, ids.get(a));
+            int mid = ids.get(a);
+            org.telegram.messenger.SilentMessageHistory.removeEntry(dialogId, mid);
+            store.removeMessage(dialogId, mid);
         }
     }
 

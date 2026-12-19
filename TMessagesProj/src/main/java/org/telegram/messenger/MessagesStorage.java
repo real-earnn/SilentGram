@@ -15465,6 +15465,10 @@ public class MessagesStorage extends BaseController {
     }
 
     private ArrayList<Long> markMessagesAsDeletedInternal(long dialogId, ArrayList<Integer> messages, boolean deleteFiles, int mode, int threadMessageId) {
+        return markMessagesAsDeletedInternal(dialogId, messages, deleteFiles, mode, threadMessageId, false);
+    }
+
+    private ArrayList<Long> markMessagesAsDeletedInternal(long dialogId, ArrayList<Integer> messages, boolean deleteFiles, int mode, int threadMessageId, boolean isRemoteUpdate) {
         SQLiteCursor cursor = null;
         SQLitePreparedStatement state = null;
         try {
@@ -15541,6 +15545,7 @@ public class MessagesStorage extends BaseController {
                 LongSparseArray<ArrayList<Integer>> savedMessagesByDialogs = new LongSparseArray<>();
                 HashMap<TopicKey, int[]> topicsMessagesToUpdate = new HashMap<>();
                 LongSparseArray<ArrayList<Integer>> messagesByDialogs = new LongSparseArray<>();
+                HashSet<Integer> silentProtectedIds = null;
                 String ids = TextUtils.join(",", messages);
                 ArrayList<File> filesToDelete = new ArrayList<>();
                 ArrayList<String> namesToDelete = new ArrayList<>();
@@ -15554,11 +15559,57 @@ public class MessagesStorage extends BaseController {
                     cursor = database.queryFinalized(String.format(Locale.US, "SELECT uid, data, read_state, out, mention, mid FROM messages_v2 WHERE mid IN(%s) AND is_channel = 0", ids));
                 }
 
+                final boolean silentAntiDeleteOn = isRemoteUpdate && SilentSettings.isAntiDeleteEnabled(currentAccount);
                 try {
                     while (cursor.next()) {
                         long did = cursor.longValue(0);
                         int mid = cursor.intValue(5);
                         unknownMessages.remove((Integer) mid);
+
+                        // SilentGram DB-level Anti-Delete (Private 1-on-1 Chats ONLY):
+                        // Keep exact message row (text, photo, video, voice, sticker, album)
+                        // AND its cached local media files intact in SQLite & disk.
+                        if (silentAntiDeleteOn && SilentMessageHistory.isPersonalChat(currentAccount, did)) {
+                            SilentAntiDeleteStore.getInstance(currentAccount).markDeleted(did, mid);
+                            if (silentProtectedIds == null) {
+                                silentProtectedIds = new HashSet<>();
+                            }
+                            silentProtectedIds.add(mid);
+                            if (did != currentUser) {
+                                int read_state = cursor.intValue(2);
+                                if (cursor.intValue(3) == 0) {
+                                    Integer[] unread_count = dialogsToUpdate.get(did);
+                                    if (unread_count == null) {
+                                        unread_count = new Integer[]{0, 0};
+                                        dialogsToUpdate.put(did, unread_count);
+                                    }
+                                    if (read_state < 2) {
+                                        unread_count[1]++;
+                                    }
+                                    if (read_state == 0 || read_state == 2) {
+                                        unread_count[0]++;
+                                    }
+                                }
+                            }
+                            try {
+                                NativeByteBuffer data = cursor.byteBufferValue(1);
+                                if (data != null) {
+                                    TLRPC.Message message = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
+                                    data.reuse();
+                                    if (message != null && !TextUtils.isEmpty(message.message)) {
+                                        long senderId = message.out ? currentUser : DialogObject.getPeerDialogId(message.from_id);
+                                        if (senderId <= 0 && !message.out && did > 0) {
+                                            senderId = did;
+                                        }
+                                        String senderName = message.out ? "You" : SilentMessageHistory.getDialogName(currentAccount, senderId > 0 ? senderId : did);
+                                        SilentMessageHistory.recordDeletedBackup(currentAccount, did, mid, message.message, senderName, senderId, ((long) message.date) * 1000L);
+                                    }
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                            continue;
+                        }
+
                         ArrayList<Integer> mids = messagesByDialogs.get(did);
                         if (mids == null) {
                             mids = new ArrayList<>();
@@ -15669,45 +15720,58 @@ public class MessagesStorage extends BaseController {
                 cursor.dispose();
                 cursor = null;
 
-                database.beginTransaction();
-                for (int i = 0; i < 5; i++) {
-                    if (i == 0) {
-                        if (dialogId != 0) {
-                            state = getMessagesStorage().getDatabase().executeFast("UPDATE messages_v2 SET replydata = ? WHERE reply_to_message_id IN(?) AND +uid = ?");
-                        } else {
-                            state = getMessagesStorage().getDatabase().executeFast("UPDATE messages_v2 SET replydata = ? WHERE reply_to_message_id IN(?) AND is_channel = 0");
+                String silentDeleteIds = ids;
+                if (silentProtectedIds != null && !silentProtectedIds.isEmpty()) {
+                    ArrayList<Integer> remaining = new ArrayList<>(messages.size());
+                    for (int a = 0; a < messages.size(); a++) {
+                        Integer m = messages.get(a);
+                        if (!silentProtectedIds.contains(m)) {
+                            remaining.add(m);
                         }
-                    } else if (i == 1) {
-                        if (dialogId != 0) {
-                            state = getMessagesStorage().getDatabase().executeFast("UPDATE scheduled_messages_v2 SET replydata = ? WHERE reply_to_message_id IN(?) AND uid = ?");
-                        } else {
-                            state = getMessagesStorage().getDatabase().executeFast("UPDATE scheduled_messages_v2 SET replydata = ? WHERE reply_to_message_id IN(?)");
-                        }
-                    } else if (i == 2) {
-                        state = getMessagesStorage().getDatabase().executeFast("UPDATE quick_replies_messages SET replydata = ? WHERE reply_to_message_id IN(?)");
-                    } else if (i == 3) {
-                        state = getMessagesStorage().getDatabase().executeFast("UPDATE welcome_messages SET replydata = ? WHERE reply_to_message_id IN(?) AND dialog_id = ?");
-                    } else {
-                        if (dialogId == 0) {
-                            continue;
-                        }
-                        state = getMessagesStorage().getDatabase().executeFast("UPDATE messages_topics SET replydata = ? WHERE reply_to_message_id IN(?) AND +uid = ?");
                     }
-                    TLRPC.TL_messageEmpty emptyMessage = new TLRPC.TL_messageEmpty();
-                    NativeByteBuffer data = new NativeByteBuffer(emptyMessage.getObjectSize());
-                    emptyMessage.serializeToStream(data);
+                    silentDeleteIds = remaining.isEmpty() ? null : TextUtils.join(",", remaining);
+                }
+                if (silentDeleteIds != null) {
+                    database.beginTransaction();
+                    for (int i = 0; i < 5; i++) {
+                        if (i == 0) {
+                            if (dialogId != 0) {
+                                state = getMessagesStorage().getDatabase().executeFast("UPDATE messages_v2 SET replydata = ? WHERE reply_to_message_id IN(?) AND +uid = ?");
+                            } else {
+                                state = getMessagesStorage().getDatabase().executeFast("UPDATE messages_v2 SET replydata = ? WHERE reply_to_message_id IN(?) AND is_channel = 0");
+                            }
+                        } else if (i == 1) {
+                            if (dialogId != 0) {
+                                state = getMessagesStorage().getDatabase().executeFast("UPDATE scheduled_messages_v2 SET replydata = ? WHERE reply_to_message_id IN(?) AND uid = ?");
+                            } else {
+                                state = getMessagesStorage().getDatabase().executeFast("UPDATE scheduled_messages_v2 SET replydata = ? WHERE reply_to_message_id IN(?)");
+                            }
+                        } else if (i == 2) {
+                            state = getMessagesStorage().getDatabase().executeFast("UPDATE quick_replies_messages SET replydata = ? WHERE reply_to_message_id IN(?)");
+                        } else if (i == 3) {
+                            state = getMessagesStorage().getDatabase().executeFast("UPDATE welcome_messages SET replydata = ? WHERE reply_to_message_id IN(?) AND dialog_id = ?");
+                        } else {
+                            if (dialogId == 0) {
+                                continue;
+                            }
+                            state = getMessagesStorage().getDatabase().executeFast("UPDATE messages_topics SET replydata = ? WHERE reply_to_message_id IN(?) AND +uid = ?");
+                        }
+                        TLRPC.TL_messageEmpty emptyMessage = new TLRPC.TL_messageEmpty();
+                        NativeByteBuffer data = new NativeByteBuffer(emptyMessage.getObjectSize());
+                        emptyMessage.serializeToStream(data);
 
-                    state.requery();
-                    state.bindByteBuffer(1, data);
-                    state.bindString(2, ids);
-                    if (dialogId != 0 && i != 2) {
-                        state.bindLong(3, dialogId);
+                        state.requery();
+                        state.bindByteBuffer(1, data);
+                        state.bindString(2, silentDeleteIds);
+                        if (dialogId != 0 && i != 2) {
+                            state.bindLong(3, dialogId);
+                        }
+                        state.step();
+                        state.dispose();
+                        state = null;
+                        database.commitTransaction();
+                        data.reuse();
                     }
-                    state.step();
-                    state.dispose();
-                    state = null;
-                    database.commitTransaction();
-                    data.reuse();
                 }
 
                 deleteFromDownloadQueue(idsToDelete, true);
@@ -15965,7 +16029,9 @@ public class MessagesStorage extends BaseController {
                 if (!savedMessagesByDialogs.isEmpty()) {
                     AndroidUtilities.runOnUIThread(() -> getMessagesController().getSavedMessagesController().updateDeleted(savedMessagesByDialogs));
                 }
-                database.executeFast(String.format(Locale.US, "DELETE FROM messages_seq WHERE mid IN(%s)", ids)).stepThis().dispose();
+                if (silentDeleteIds != null) {
+                    database.executeFast(String.format(Locale.US, "DELETE FROM messages_seq WHERE mid IN(%s)", silentDeleteIds)).stepThis().dispose();
+                }
                 if (!unknownMessages.isEmpty()) {
                     if (dialogId == 0) {
                         database.executeFast("UPDATE media_counts_v2 SET old = 1 WHERE 1").stepThis().dispose();
@@ -16269,11 +16335,97 @@ public class MessagesStorage extends BaseController {
             return null;
         }
         if (useQueue) {
-            storageQueue.postRunnable(() -> markMessagesAsDeletedInternal(dialogId, messages, deleteFiles, mode, topicId));
+            storageQueue.postRunnable(() -> markMessagesAsDeletedInternal(dialogId, messages, deleteFiles, mode, topicId, false));
         } else {
-            return markMessagesAsDeletedInternal(dialogId, messages, deleteFiles, mode, topicId);
+            return markMessagesAsDeletedInternal(dialogId, messages, deleteFiles, mode, topicId, false);
         }
         return null;
+    }
+
+    /** Remote delete path (TL_updateDeleteMessages): preserves private 1-on-1 chat rows & media when Anti-Delete is enabled. */
+    public ArrayList<Long> markMessagesAsDeletedRemote(long dialogId, ArrayList<Integer> messages, boolean useQueue, boolean deleteFiles, int mode, int topicId) {
+        if (messages.isEmpty()) {
+            return null;
+        }
+        if (useQueue) {
+            storageQueue.postRunnable(() -> markMessagesAsDeletedInternal(dialogId, messages, deleteFiles, mode, topicId, true));
+        } else {
+            return markMessagesAsDeletedInternal(dialogId, messages, deleteFiles, mode, topicId, true);
+        }
+        return null;
+    }
+
+    /**
+     * SilentGram DB-level Edit History (Private 1-on-1 Chats ONLY):
+     * Reads existing message text/caption from messages_v2 BEFORE putMessages overwrites it,
+     * so edits are captured even if the chat was closed or app was in background.
+     */
+    public void captureSilentEditHistory(final long dialogId, final ArrayList<TLRPC.Message> newMessages) {
+        if (newMessages == null || newMessages.isEmpty()
+                || !SilentSettings.isEditHistoryEnabled(currentAccount)
+                || !SilentMessageHistory.isPersonalChat(currentAccount, dialogId)) {
+            return;
+        }
+        final ArrayList<TLRPC.Message> snapshot = new ArrayList<>(newMessages);
+        storageQueue.postRunnable(() -> {
+            SQLiteCursor cursor = null;
+            try {
+                if (database == null) {
+                    return;
+                }
+                StringBuilder ids = new StringBuilder();
+                SparseArray<TLRPC.Message> byId = new SparseArray<>();
+                for (int i = 0; i < snapshot.size(); i++) {
+                    TLRPC.Message m = snapshot.get(i);
+                    if (m != null && m.id > 0) {
+                        byId.put(m.id, m);
+                        if (ids.length() > 0) {
+                            ids.append(',');
+                        }
+                        ids.append(m.id);
+                    }
+                }
+                if (ids.length() == 0) {
+                    return;
+                }
+                long currentUser = getUserConfig().getClientUserId();
+                cursor = database.queryFinalized(String.format(Locale.US,
+                        "SELECT mid, data FROM messages_v2 WHERE uid = %d AND mid IN(%s)", dialogId, ids.toString()));
+                while (cursor.next()) {
+                    int mid = cursor.intValue(0);
+                    TLRPC.Message newMsg = byId.get(mid);
+                    if (newMsg == null) {
+                        continue;
+                    }
+                    NativeByteBuffer data = cursor.byteBufferValue(1);
+                    if (data == null) {
+                        continue;
+                    }
+                    TLRPC.Message oldMsg = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
+                    data.reuse();
+                    if (oldMsg == null) {
+                        continue;
+                    }
+                    String oldText = oldMsg.message;
+                    String newText = newMsg.message;
+                    if (!TextUtils.isEmpty(oldText) && !oldText.equals(newText)) {
+                        long senderId = oldMsg.out ? currentUser : DialogObject.getPeerDialogId(oldMsg.from_id);
+                        if (senderId <= 0 && !oldMsg.out && dialogId > 0) {
+                            senderId = dialogId;
+                        }
+                        String senderName = oldMsg.out ? "You" : SilentMessageHistory.getDialogName(currentAccount, senderId > 0 ? senderId : dialogId);
+                        SilentAntiDeleteStore.getInstance(currentAccount)
+                                .recordEdit(dialogId, mid, oldText, senderName, senderId, ((long) oldMsg.date) * 1000L);
+                    }
+                }
+            } catch (Throwable e) {
+                FileLog.e(e);
+            } finally {
+                if (cursor != null) {
+                    cursor.dispose();
+                }
+            }
+        });
     }
 
     private ArrayList<Long> markMessagesAsDeletedInternal(long channelId, int mid, boolean deleteFiles) {

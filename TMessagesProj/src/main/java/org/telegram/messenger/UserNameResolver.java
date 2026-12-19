@@ -93,10 +93,15 @@ public class UserNameResolver {
         }
     }
 
+    private static final long RESOLVE_PRE_ACK_TIMEOUT_MS = 4500L;
+    private static final long RESOLVE_POST_ACK_TIMEOUT_MS = 7000L;
+    private static final int RESOLVE_MAX_ATTEMPTS = 4;
+
     private void sendResolveRequest(final String username, final ResolveState state) {
         state.attempts++;
         state.attemptId++;
         final int attemptId = state.attemptId;
+        final boolean[] acked = new boolean[]{false};
         TLObject req = buildResolveRequest(username, state.referrer);
         state.reqId = ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
             ResolveState current = resolvingStates.get(username);
@@ -142,16 +147,18 @@ public class UserNameResolver {
         }), () -> AndroidUtilities.runOnUIThread(() -> {
             ResolveState current = resolvingStates.get(username);
             if (current == state && state.attemptId == attemptId) {
-                cancelResolveTimeout(state);
+                acked[0] = true;
+                // Keep a 7s post-ack response deadline so a dropped response never spins forever.
+                scheduleResolveTimeout(username, state, RESOLVE_POST_ACK_TIMEOUT_MS, true);
             }
         }), ConnectionsManager.RequestFlagFailOnServerErrors | ConnectionsManager.RequestFlagNeedQuickAck);
-        scheduleResolveTimeout(username, state);
+        scheduleResolveTimeout(username, state, RESOLVE_PRE_ACK_TIMEOUT_MS, false);
     }
 
-    private void scheduleResolveTimeout(final String username, final ResolveState state) {
+    private void scheduleResolveTimeout(final String username, final ResolveState state, long delayMs, boolean afterAck) {
         cancelResolveTimeout(state);
-        state.timeoutRunnable = () -> onResolveTimeout(username, state);
-        AndroidUtilities.runOnUIThread(state.timeoutRunnable, RESOLVE_TIMEOUT_MS);
+        state.timeoutRunnable = () -> onResolveTimeout(username, state, afterAck);
+        AndroidUtilities.runOnUIThread(state.timeoutRunnable, delayMs);
     }
 
     private void cancelResolveTimeout(ResolveState state) {
@@ -161,7 +168,7 @@ public class UserNameResolver {
         }
     }
 
-    private void onResolveTimeout(final String username, final ResolveState state) {
+    private void onResolveTimeout(final String username, final ResolveState state, boolean afterAck) {
         if (resolvingStates.get(username) != state) {
             return;
         }
@@ -170,8 +177,21 @@ public class UserNameResolver {
             resolvingStates.remove(username);
             return;
         }
-        FileLog.d("resolve username timeout, retrying " + username + " attempt " + (state.attempts + 1));
         ConnectionsManager.getInstance(currentAccount).cancelRequest(state.reqId, true);
+        if (state.attempts >= RESOLVE_MAX_ATTEMPTS) {
+            FileLog.d("SilentGram: resolve username timed out after " + state.attempts + " attempts: " + username);
+            cancelResolveTimeout(state);
+            resolvingStates.remove(username);
+            resolvingConsumers.remove(username);
+            for (int i = 0; i < consumers.size(); i++) {
+                consumers.get(i).run(null);
+            }
+            return;
+        }
+        if (!afterAck) {
+            SilentProxyManager.notifyInteractiveRpcStall("resolve_username");
+        }
+        FileLog.d("SilentGram: resolve username timeout (afterAck=" + afterAck + "), retrying " + username + " attempt " + (state.attempts + 1));
         sendResolveRequest(username, state);
     }
 

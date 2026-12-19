@@ -12473,4 +12473,34 @@
     <string name="AdsInfoCompactLaunchTitle">Easy to Launch</string>
     <string name="AdsInfoCompactLaunchText">Anyone can launch ads — even with minimal budgets.</string>
     <string name="AdsInfoCompactButton">Launch your Ad</string>
+    <!-- SilentGram v2.0.74 Appearance & Per-Account Privacy Controls -->
+    <string name="SilentSectionAppearance">Appearance &amp; UI</string>
+    <string name="SilentAntiDeleteTitle">Anti-Delete (Private Chats)</string>
+    <string name="SilentAntiDeleteSub">Keep deleted messages, photos, videos &amp; voice notes in 1-on-1 chats for this account</string>
+    <string name="SilentEditHistoryTitle">Edit History (Private Chats)</string>
+    <string name="SilentEditHistorySub">Save previous versions of edited messages &amp; captions in 1-on-1 chats for this account</string>
+    <string name="SilentAutoHideBarsTitle">Auto-Hide Bars on Scroll</string>
+    <string name="SilentAutoHideBarsSub">Hide top header, folder bar &amp; bottom tabs while scrolling chat list</string>
+    <string name="SilentChangeFontTitle">Change Font</string>
+    <string name="SilentChangeFontSub">Choose a VIP font or import your own .ttf / .otf font</string>
+    <string name="SilentChangeThemeTitle">Change Theme</string>
+    <string name="SilentChangeThemeSub">VIP AMOLED &amp; modern themes or import .attheme file</string>
+    <string name="SilentFontLivePreview">LIVE CHAT PREVIEW</string>
+    <string name="SilentSectionBuiltInFonts">VIP Built-in Fonts</string>
+    <string name="SilentSectionCustomImport">Custom Import &amp; Reset</string>
+    <string name="SilentFontImportedSub">Imported custom font file</string>
+    <string name="SilentImportFontTitle">Import Custom Font (.ttf / .otf)</string>
+    <string name="SilentImportFontSub">Pick any TrueType or OpenType font from your device</string>
+    <string name="SilentResetFontTitle">Reset to Default Font</string>
+    <string name="SilentResetFontSub">Restore Telegram\'s default typography</string>
+    <string name="SilentFontAppliedToast">Font applied: %1$s</string>
+    <string name="SilentSectionVipThemes">SilentGram VIP Themes</string>
+    <string name="SilentSectionOfficialThemes">Official Telegram Themes</string>
+    <string name="SilentImportThemeTitle">Import Custom Theme (.attheme)</string>
+    <string name="SilentImportThemeSub">Pick any Telegram .attheme file from your device</string>
+    <string name="SilentThemeAppliedToast">Theme applied: %1$s</string>
+    <string name="SilentThemeApplyError">Could not apply this theme file</string>
+    <string name="SilentFilePickerError">Could not open file picker</string>
+    <string name="SilentInvalidFontFile">Invalid font file — please select a valid .ttf or .otf file</string>
+    <string name="SilentInvalidThemeFile">Invalid theme file — please select a valid .attheme file</string>
 </resources>

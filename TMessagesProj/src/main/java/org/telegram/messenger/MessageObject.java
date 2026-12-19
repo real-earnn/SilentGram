@@ -2338,6 +2338,11 @@ public class MessageObject {
                 totalAnimatedEmojiCount = 0;
             }
         }
+        if (messageOwner != null && messageOwner.id > 0
+                && SilentSettings.isAntiDeleteEnabled(currentAccount)
+                && SilentAntiDeleteStore.getInstance(currentAccount).isDeleted(getDialogId(), messageOwner.id)) {
+            silentTombstone = true;
+        }
     }
 
     public TextPaint getTextPaint() {

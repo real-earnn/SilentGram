@@ -1073,6 +1073,8 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     private boolean silentEditHistoryPressed;
     private long silentEditHistoryDialogId;
     private int silentEditHistoryMsgId;
+    private int silentEditHistoryCount;
+    private boolean silentEditHistoryExpandedState;
     private static final java.util.HashSet<String> silentExpandedHistoryIds = new java.util.HashSet<>();
 
     private static String silentEditHistoryKey(long dialogId, int msgId) {
@@ -16289,19 +16291,22 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     // normal rendering is untouched. Plain text only, never for a deleted
     // (tombstone) message.
     private void updateSilentEditHistory(MessageObject messageObject) {
-        if (messageObject == null || messageObject.deleted || messageObject.silentTombstone || !messageObject.isEdited()
-                || (messageObject.type != MessageObject.TYPE_TEXT && messageObject.type != MessageObject.TYPE_EMOJIS)) {
+        boolean hasCaption = messageObject != null && messageObject.caption != null && messageObject.caption.length() > 0;
+        boolean supportedType = messageObject != null && (messageObject.type == MessageObject.TYPE_TEXT
+                || messageObject.type == MessageObject.TYPE_EMOJIS
+                || hasCaption);
+        if (messageObject == null || messageObject.deleted || !messageObject.isEdited() || !supportedType
+                || !org.telegram.messenger.SilentSettings.isEditHistoryEnabled(currentAccount)) {
             silentEditHistoryText = null;
             silentEditHistoryPadding = 0;
             silentEditHistoryDialogId = 0;
             silentEditHistoryMsgId = 0;
+            silentEditHistoryCount = 0;
+            silentEditHistoryExpandedState = false;
             return;
         }
         long dialogId = messageObject.getDialogId();
         int msgId = messageObject.getId();
-        if (silentEditHistoryText != null && dialogId == silentEditHistoryDialogId && msgId == silentEditHistoryMsgId) {
-            return; // already built for this message + state
-        }
         java.util.List<org.telegram.messenger.SilentMessageHistory.Entry> entries =
                 org.telegram.messenger.SilentMessageHistory.getHistoryForMessage(currentAccount, dialogId, msgId);
         if (entries.isEmpty()) {
@@ -16309,11 +16314,19 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             silentEditHistoryPadding = 0;
             silentEditHistoryDialogId = dialogId;
             silentEditHistoryMsgId = msgId;
+            silentEditHistoryCount = 0;
+            silentEditHistoryExpandedState = false;
             return;
+        }
+        boolean expanded = silentIsEditHistoryExpanded(dialogId, msgId);
+        if (silentEditHistoryText != null && dialogId == silentEditHistoryDialogId && msgId == silentEditHistoryMsgId
+                && entries.size() == silentEditHistoryCount && expanded == silentEditHistoryExpandedState) {
+            return; // already built for this message + count + expanded state
         }
         silentEditHistoryDialogId = dialogId;
         silentEditHistoryMsgId = msgId;
-        boolean expanded = silentIsEditHistoryExpanded(dialogId, msgId);
+        silentEditHistoryCount = entries.size();
+        silentEditHistoryExpandedState = expanded;
         String text;
         if (!expanded) {
             text = getString(R.string.SilentEditHistoryView) + " (" + entries.size() + ")";

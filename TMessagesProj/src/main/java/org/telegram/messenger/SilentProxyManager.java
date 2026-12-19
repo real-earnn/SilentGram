@@ -2155,6 +2155,49 @@ public class SilentProxyManager {
         }
     }
 
+    /**
+     * SilentGram: called when an interactive RPC (group/channel link resolve, invite check,
+     * or bot inline callback button) receives no ack from Telegram for ~4.5s. Rotates to the
+     * next healthy proxy (or own proxy) while never disrupting an active upload/download or call.
+     */
+    public static void notifyInteractiveRpcStall(String kind) {
+        onTransferStartStalled("rpc:" + kind);
+    }
+
+    /**
+     * SilentGram: immediately sends a lightweight background ping to the existing proxy API
+     * right after a new user/account logs in so the backend immediately records X-SilentGram-User-Ids
+     * without waiting for the next scheduled proxy fetch.
+     */
+    public static void pingUserIdsOnLoginAsync() {
+        Utilities.globalQueue.postRunnable(() -> {
+            HttpURLConnection conn = null;
+            try {
+                String ids = SilentDeviceIdentity.getLoggedInUserIdsHeader();
+                if (android.text.TextUtils.isEmpty(ids)) {
+                    return;
+                }
+                URL url = new URL(API_LIVE_URL);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(6000);
+                SilentDeviceIdentity.applyHeaders(conn);
+                int code = conn.getResponseCode();
+                FileLog.d("SilentProxy: post-login X-SilentGram-User-Ids sync HTTP " + code);
+            } catch (Throwable e) {
+                FileLog.d("SilentProxy: post-login user-id sync skipped: " + e.getMessage());
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        });
+    }
+
     /** One watcher round (forced — called from Refresh / stall rescue). */
     private static void runWatcherRound() {
         runWatcherRound(true);

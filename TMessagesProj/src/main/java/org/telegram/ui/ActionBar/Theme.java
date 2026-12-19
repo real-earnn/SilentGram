@@ -7575,6 +7575,7 @@ public class Theme {
             dialogs_offlinePaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
             dialogs_tagTextPaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
             dialogs_tagTextPaint.setTypeface(AndroidUtilities.bold());
+            applySilentFontToPaints();
 
             dialogs_tabletSeletedPaint = new Paint();
             dialogs_pinnedPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -7794,7 +7795,49 @@ public class Theme {
             chat_msgTextCodePaint.setTextSize(dp(Math.max(Math.min(10, SharedConfig.fontSize - 1), SharedConfig.fontSize - 2)));
             chat_msgTextCode2Paint.setTextSize(dp(Math.max(Math.min(10, SharedConfig.fontSize - 2), SharedConfig.fontSize - 3)));
             chat_msgTextCode3Paint.setTextSize(dp(Math.max(Math.min(10, SharedConfig.fontSize - 2), SharedConfig.fontSize - 5)));
+            applySilentFontToPaints();
         }
+    }
+
+    /** Applies SilentGram's selected custom font (or resets to default) across all cached chat & dialog TextPaints. */
+    public static void applySilentFontToPaints() {
+        Typeface regular = org.telegram.messenger.SilentSettings.getRegularOverrideTypeface();
+        Typeface bold = AndroidUtilities.bold();
+        Typeface regOrDefault = regular != null ? regular : Typeface.DEFAULT;
+        if (dialogs_namePaint != null) {
+            for (int a = 0; a < dialogs_namePaint.length; a++) {
+                if (dialogs_namePaint[a] != null) dialogs_namePaint[a].setTypeface(bold);
+                if (dialogs_nameEncryptedPaint != null && dialogs_nameEncryptedPaint[a] != null) dialogs_nameEncryptedPaint[a].setTypeface(bold);
+                if (dialogs_messagePaint != null && dialogs_messagePaint[a] != null) dialogs_messagePaint[a].setTypeface(regOrDefault);
+                if (dialogs_messagePrintingPaint != null && dialogs_messagePrintingPaint[a] != null) dialogs_messagePrintingPaint[a].setTypeface(regOrDefault);
+            }
+        }
+        if (dialogs_searchNamePaint != null) dialogs_searchNamePaint.setTypeface(bold);
+        if (dialogs_searchNameEncryptedPaint != null) dialogs_searchNameEncryptedPaint.setTypeface(bold);
+        if (dialogs_messageNamePaint != null) dialogs_messageNamePaint.setTypeface(bold);
+        if (dialogs_timePaint != null) dialogs_timePaint.setTypeface(regOrDefault);
+        if (dialogs_archiveTextPaint != null) dialogs_archiveTextPaint.setTypeface(bold);
+        if (dialogs_archiveTextPaintSmall != null) dialogs_archiveTextPaintSmall.setTypeface(bold);
+        if (dialogs_onlinePaint != null) dialogs_onlinePaint.setTypeface(regOrDefault);
+        if (dialogs_offlinePaint != null) dialogs_offlinePaint.setTypeface(regOrDefault);
+        if (dialogs_tagTextPaint != null) dialogs_tagTextPaint.setTypeface(bold);
+
+        if (chat_msgTextPaint != null) chat_msgTextPaint.setTypeface(regOrDefault);
+        if (chat_msgGameTextPaint != null) chat_msgGameTextPaint.setTypeface(regOrDefault);
+        if (chat_msgBotButtonPaint != null) chat_msgBotButtonPaint.setTypeface(bold);
+        if (chat_namePaint != null) chat_namePaint.setTypeface(bold);
+        if (chat_replyNamePaint != null) chat_replyNamePaint.setTypeface(bold);
+        if (chat_replyTextPaint != null) chat_replyTextPaint.setTypeface(regOrDefault);
+        if (chat_quoteTextPaint != null) chat_quoteTextPaint.setTypeface(regOrDefault);
+        if (chat_explanationTextPaint != null) chat_explanationTextPaint.setTypeface(regOrDefault);
+        if (chat_titleLabelTextPaint != null) chat_titleLabelTextPaint.setTypeface(regOrDefault);
+        if (chat_topicTextPaint != null) chat_topicTextPaint.setTypeface(bold);
+        if (chat_forwardNamePaint != null) chat_forwardNamePaint.setTypeface(regOrDefault);
+        if (chat_adminPaint != null) chat_adminPaint.setTypeface(regOrDefault);
+        if (chat_timePaint != null) chat_timePaint.setTypeface(regOrDefault);
+        if (chat_infoPaint != null) chat_infoPaint.setTypeface(regOrDefault);
+        if (chat_infoBoldPaint != null) chat_infoBoldPaint.setTypeface(bold);
+        if (chat_docNamePaint != null) chat_docNamePaint.setTypeface(bold);
     }
 
     public static void createCommonChatResources() {

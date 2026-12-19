@@ -345,29 +345,53 @@ public class SilentMessageHistory {
         return out;
     }
 
+    /** Record a deleted message backup directly from MessagesStorage DB layer. */
+    public static void recordDeletedBackup(int account, long dialogId, int msgId, String text, String sender, long senderId, long timeMs) {
+        if (text == null || text.isEmpty() || !isPersonalChat(account, dialogId)) {
+            return;
+        }
+        addHistory(account, new Entry(dialogId, msgId, text, sender == null ? "" : sender, senderId, timeMs > 0 ? timeMs : System.currentTimeMillis(), "deleted"));
+    }
+
     /**
      * Edit history of ONE message (kind "edited"), oldest first — the
-     * versions a message had before its current text. Used by the inline
-     * "View edit history" line under edited messages in the chat.
+     * versions a message had before its current text. Combines the unlimited
+     * SQLite DB-level SilentAntiDeleteStore with any legacy entries.
      */
     public static List<Entry> getHistoryForMessage(int account, long dialogId, int msgId) {
-        if (!isPersonalChat(account, dialogId)) {
-            return java.util.Collections.emptyList();
-        }
-        List<Entry> all = getHistoryRaw(dialogId);
-        if (all.isEmpty()) {
+        if (!SilentSettings.isEditHistoryEnabled(account) || !isPersonalChat(account, dialogId)) {
             return java.util.Collections.emptyList();
         }
         ArrayList<Entry> out = new ArrayList<>();
-        for (int i = 0; i < all.size(); i++) {
-            Entry e = all.get(i);
-            if (e.msgId == msgId && "edited".equals(e.kind)) {
-                out.add(e);
-            }
+        List<Entry> dbEntries = SilentAntiDeleteStore.getInstance(account).getEditHistory(dialogId, msgId);
+        if (dbEntries != null && !dbEntries.isEmpty()) {
+            out.addAll(dbEntries);
         }
-        if (out.size() > 1) {
-            // getHistory() is newest-first; the inline expansion reads oldest→newest.
-            java.util.Collections.reverse(out);
+        List<Entry> all = getHistoryRaw(dialogId);
+        if (!all.isEmpty()) {
+            ArrayList<Entry> legacy = new ArrayList<>();
+            for (int i = 0; i < all.size(); i++) {
+                Entry e = all.get(i);
+                if (e.msgId == msgId && "edited".equals(e.kind)) {
+                    legacy.add(e);
+                }
+            }
+            if (legacy.size() > 1) {
+                java.util.Collections.reverse(legacy);
+            }
+            for (int i = 0; i < legacy.size(); i++) {
+                Entry cand = legacy.get(i);
+                boolean dup = false;
+                for (int j = 0; j < out.size(); j++) {
+                    if (cand.text != null && cand.text.equals(out.get(j).text)) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    out.add(cand);
+                }
+            }
         }
         return out;
     }
