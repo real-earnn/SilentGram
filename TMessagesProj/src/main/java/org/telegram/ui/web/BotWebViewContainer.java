@@ -383,7 +383,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
     private static final String BOT_WEB_MESSAGE_BRIDGE = "TelegramWebviewProxyMessage";
     private static final int MAX_BOT_WEB_MESSAGE_LENGTH = 1024 * 1024;
     private static final String BOT_WEB_MESSAGE_SHIM =
-            "window.SilentGram={isSilentGram:true,version:\"" + BuildVars.BUILD_VERSION_STRING + "\",versionCode:" + BuildVars.BUILD_VERSION + "};" +
+            "window.SilentGram={isSilentGram:true,version:\"" + BuildVars.BUILD_VERSION_STRING + "\"};" +
             "window.TelegramWebviewProxy={postEvent:function(eventType,eventData){" +
                     "window." + BOT_WEB_MESSAGE_BRIDGE + ".postMessage(JSON.stringify({eventType:eventType,eventData:eventData}));" +
                     "}};";
