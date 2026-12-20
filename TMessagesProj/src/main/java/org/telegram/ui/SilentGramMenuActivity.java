@@ -220,6 +220,11 @@ public class SilentGramMenuActivity extends BaseFragment {
         addSectionTitle(content, context, LocaleController.getString(R.string.SilentSectionTools));
         LinearLayout toolsCard = createSectionCard(content, context);
         addNavRow(toolsCard, context,
+                0xFF059669, R.drawable.msg_addcontact,
+                LocaleController.getString(R.string.SilentReferralTitle),
+                LocaleController.getString(R.string.SilentReferralMenuSub),
+                () -> presentFragment(new SilentReferralActivity()), true);
+        addNavRow(toolsCard, context,
                 0xFF1D4ED8, R.drawable.msg_bot,
                 LocaleController.getString(R.string.SilentBotTesterTitle),
                 LocaleController.getString(R.string.SilentMenuBotTesterSub),

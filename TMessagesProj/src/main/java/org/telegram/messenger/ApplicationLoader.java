@@ -321,9 +321,10 @@ public class ApplicationLoader extends Application {
             return;
         }
 
-        // SilentGram: pre-warm message history & anti-delete SQLite caches off the UI thread.
+        // SilentGram: pre-warm message history, anti-delete SQLite caches & Play Install Referrer off UI thread.
         SilentMessageHistory.preloadAsync();
         SilentAntiDeleteStore.getInstance(UserConfig.selectedAccount).preloadAsync();
+        SilentReferralManager.initAndCheckAsync(applicationContext);
 
         // AndroidUtilities must be initialized before FileLog
         final String helloWorld = AndroidUtilities.getHelloWorld();

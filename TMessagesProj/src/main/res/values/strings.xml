@@ -12503,4 +12503,25 @@
     <string name="SilentFilePickerError">Could not open file picker</string>
     <string name="SilentInvalidFontFile">Invalid font file — please select a valid .ttf or .otf file</string>
     <string name="SilentInvalidThemeFile">Invalid theme file — please select a valid .attheme file</string>
+    <!-- SilentGram Referral System -->
+    <string name="SilentReferralTitle">Invite &amp; Referrals</string>
+    <string name="SilentReferralMenuSub">Share your personal Play Store link &amp; track referrals</string>
+    <string name="SilentReferralTotalLabel">TOTAL VERIFIED REFERRALS</string>
+    <string name="SilentReferralTodayBadge">Today: %1$d</string>
+    <string name="SilentReferralYourLink">Your Personal Play Store Link</string>
+    <string name="SilentReferralCopyBtn">Copy Link</string>
+    <string name="SilentReferralShareBtn">Share Link</string>
+    <string name="SilentReferralCopiedToast">Referral link copied!</string>
+    <string name="SilentReferralShareMessage">Try SilentGram — fast Telegram with built-in proxy, Anti-Delete, Ghost Mode, VIP Fonts &amp; Themes!\nDownload from Play Store:\n%1$s</string>
+    <string name="SilentReferralHowItWorks">How It Works</string>
+    <string name="SilentReferralStep1">Copy or share your personal Play Store link with friends</string>
+    <string name="SilentReferralStep2">Your friend installs SilentGram from Play Store and logs in</string>
+    <string name="SilentReferralStep3">Your referral count updates automatically on first login</string>
+    <string name="SilentReferralRecentTitle">Recent Referrals</string>
+    <string name="SilentReferralNoRecent">No referrals yet — share your link to invite friends!</string>
+    <string name="SilentReferralSyncing">Syncing referral stats…</string>
+    <string name="SilentReferralLiveSynced">Live stats synced</string>
+    <string name="SilentReferralCachedHint">Showing saved stats — tap refresh to sync</string>
+    <string name="SilentReferralRefreshedToast">Referral stats updated</string>
+    <string name="SilentReferralOfflineToast">Could not reach server — showing saved stats</string>
 </resources>
