@@ -4473,6 +4473,7 @@ public class MessagesController extends BaseController implements NotificationCe
         }
         SimBindController.getInstance(currentAccount).cleanup();
         SilentAntiDeleteStore.getInstance(currentAccount).cleanup();
+        SilentGhostReadStore.clearAccount(currentAccount);
         SilentSettings.clearAccountCaches(currentAccount);
 
         showFiltersTooltip = false;
@@ -11233,6 +11234,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 if (d.id == 0) {
                     continue;
                 }
+                SilentGhostReadStore.applyToServerDialog(currentAccount, d);
                 if (d.last_message_date == 0) {
                     ArrayList<MessageObject> messages = new_dialogMessage.get(d.id);
                     if (messages != null) {
@@ -11350,6 +11352,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 for (int a = 0; a < new_dialogs_dict.size(); a++) {
                     long key = new_dialogs_dict.keyAt(a);
                     TLRPC.Dialog value = new_dialogs_dict.valueAt(a);
+                    SilentGhostReadStore.applyToServerDialog(currentAccount, value);
                     mediaDataController.processServerAiChatStyle(value.id, 0, value.draft); // [AI-ALWAYS]
                     if (value.draft instanceof TLRPC.TL_draftMessage) {
                         mediaDataController.saveDraft(value.id, 0, value.draft, null, false);
@@ -11780,6 +11783,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 if (d.id == 0) {
                     continue;
                 }
+                SilentGhostReadStore.applyToServerDialog(currentAccount, d);
                 if (DialogObject.isEncryptedDialog(d.id) && enc_chats_dict != null) {
                     if (enc_chats_dict.get(DialogObject.getEncryptedChatId(d.id)) == null) {
                         continue;
@@ -12421,6 +12425,7 @@ public class MessagesController extends BaseController implements NotificationCe
             for (int a = 0; a < dialogsRes.dialogs.size(); a++) {
                 TLRPC.Dialog d = dialogsRes.dialogs.get(a);
                 DialogObject.initDialog(d);
+                SilentGhostReadStore.applyToServerDialog(currentAccount, d);
                 if (promoDialogId == 0 || promoDialogId != d.id) {
                     if (DialogObject.isChannel(d)) {
                         TLRPC.Chat chat = chatsDict.get(-d.id);
@@ -13034,7 +13039,14 @@ public class MessagesController extends BaseController implements NotificationCe
                 }
                 dialogs_read_inbox_max.put(dialogId, Math.max(value, maxPositiveId));
                 if (silentGhostActive) {
-                    SilentGhostReadStore.recordLocalRead(currentAccount, dialogId, maxPositiveId);
+                    TLRPC.Dialog curDlg = dialogs_dict.get(dialogId);
+                    SilentGhostReadStore.recordLocalRead(
+                            currentAccount,
+                            dialogId,
+                            maxPositiveId,
+                            curDlg != null ? curDlg.unread_count : 0,
+                            curDlg != null ? curDlg.top_message : 0
+                    );
                 } else {
                     SilentGhostReadStore.clear(currentAccount, dialogId);
                 }
@@ -15590,6 +15602,7 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public void markDialogAsUnread(long dialogId, TLRPC.InputPeer peer, long taskId) {
+        SilentGhostReadStore.clear(currentAccount, dialogId);
         TLRPC.Dialog dialog = dialogs_dict.get(dialogId);
         if (dialog != null) {
             dialog.unread_mark = true;

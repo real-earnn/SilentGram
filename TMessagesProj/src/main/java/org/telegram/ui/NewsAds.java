@@ -41,13 +41,13 @@ public class NewsAds {
 
     private static long nextId = 1;
 
-    /** One sponsored post in the News feed (SilentGram AdMob NativeAd, never Telegram's own ads). */
+    /** One sponsored post in the News feed (SilentGram Start.io NativeAdDetails, never Telegram's own ads). */
     public static class Ad {
         /** The row's id in the list. */
         public final long id;
         public final TLRPC.TL_sponsoredMessage message;
-        /** SilentGram: owned AdMob NativeAd for this News feed slot (destroyed with the queue). */
-        public final com.google.android.gms.ads.nativead.NativeAd nativeAd;
+        /** SilentGram: owned Start.io NativeAdDetails for this News feed slot. */
+        public final com.startapp.sdk.ads.nativead.NativeAdDetails nativeAd;
         /** True on occasional featured slots (1 out of 3) that show a clean media preview if available. */
         public final boolean featuredLarge;
         public final String name, text, button, url, sponsorInfo, additionalInfo;
@@ -73,13 +73,13 @@ public class NewsAds {
             this.additionalInfo = message.additional_info;
         }
 
-        Ad(com.google.android.gms.ads.nativead.NativeAd nativeAd, boolean featuredLarge) {
+        Ad(com.startapp.sdk.ads.nativead.NativeAdDetails nativeAd, boolean featuredLarge) {
             this.id = nextId++;
             this.message = null;
             this.nativeAd = nativeAd;
             this.featuredLarge = featuredLarge;
-            this.name = nativeAd != null && nativeAd.getHeadline() != null ? nativeAd.getHeadline() : "";
-            this.text = nativeAd != null && nativeAd.getBody() != null ? nativeAd.getBody() : "";
+            this.name = nativeAd != null && nativeAd.getTitle() != null ? nativeAd.getTitle() : "";
+            this.text = nativeAd != null && nativeAd.getDescription() != null ? nativeAd.getDescription() : "";
             this.button = nativeAd != null && nativeAd.getCallToAction() != null ? nativeAd.getCallToAction() : "";
             this.url = null;
             this.sponsorInfo = null;
@@ -89,7 +89,7 @@ public class NewsAds {
         public void destroy() {
             if (nativeAd != null) {
                 try {
-                    nativeAd.destroy();
+                    nativeAd.unregisterView();
                 } catch (Throwable ignored) {
                 }
             }
@@ -115,8 +115,8 @@ public class NewsAds {
     }
 
     /**
-     * One tab's ads in the News feed: backed exclusively by SilentGram's AdMob
-     * NativeAd pool (Telegram's own feed.getSponsoredMessages is never called).
+     * One tab's ads in the News feed: backed exclusively by SilentGram's Start.io
+     * NativeAdDetails pool (Telegram's own feed.getSponsoredMessages is never called).
      * Shown to BOTH Premium and non-Premium users.
      */
     public static class Queue {
@@ -141,7 +141,7 @@ public class NewsAds {
             return placed.isEmpty() ? null : placed.get(placed.size() - 1);
         }
 
-        /** Pulls ready AdMob native ads from SilentAdsManager (works for Premium & free users). */
+        /** Pulls ready Start.io native ads from SilentAdsManager (works for Premium & free users). */
         public void load(int classGuid, Runnable onLoaded) {
             if (!pending.isEmpty()) {
                 return;
@@ -149,12 +149,12 @@ public class NewsAds {
             org.telegram.messenger.SilentAdsManager manager = org.telegram.messenger.SilentAdsManager.getInstance();
             int added = 0;
             while (pending.size() < 2) {
-                com.google.android.gms.ads.nativead.NativeAd nativeAd = manager.takeAdForNews();
+                com.startapp.sdk.ads.nativead.NativeAdDetails nativeAd = manager.takeAdForNews();
                 if (nativeAd == null) {
                     break;
                 }
                 // 2 out of 3 ads are sleek compact cards; every 3rd slot (index 2, 5, 8...)
-                // can show a clean featured media preview if the ad includes media.
+                // can show a clean featured media preview if the ad includes a primary bitmap.
                 boolean featured = (nextSlotIndex % 3) == 2;
                 nextSlotIndex++;
                 pending.add(new Ad(nativeAd, featured));
@@ -165,7 +165,7 @@ public class NewsAds {
                     onLoaded.run();
                 }
             } else {
-                // Warm up / refill the AdMob pool; NewsActivity's pool listener will re-trigger placement.
+                // Warm up / refill the Start.io pool; NewsActivity's pool listener will re-trigger placement.
                 manager.ensureLoadedForNews();
             }
         }
@@ -175,7 +175,7 @@ public class NewsAds {
             org.telegram.messenger.SilentAdsManager.getInstance().ensureLoadedForNews();
         }
 
-        /** The feed was loaded anew from its top: destroy old placed NativeAds cleanly. */
+        /** The feed was loaded anew from its top: unregister old placed NativeAdDetails cleanly. */
         public void clearPlacements() {
             for (int i = 0; i < placed.size(); i++) {
                 placed.get(i).destroy();
@@ -184,7 +184,7 @@ public class NewsAds {
             nextSlotIndex = 0;
         }
 
-        /** Destroy all owned NativeAds when NewsActivity is destroyed. */
+        /** Clean up all owned NativeAdDetails when NewsActivity is destroyed. */
         public void destroy() {
             for (int i = 0; i < placed.size(); i++) {
                 placed.get(i).destroy();
@@ -197,14 +197,13 @@ public class NewsAds {
         }
 
         public void markViewed(Ad ad) {
-            // AdMob NativeAdView handles view/impression tracking automatically.
             if (ad != null) {
                 ad.viewed = true;
             }
         }
 
         public void markClicked(Ad ad, boolean media) {
-            // AdMob NativeAdView handles click tracking automatically.
+            // Start.io registerViewForInteraction tracks clicks automatically.
         }
     }
 
