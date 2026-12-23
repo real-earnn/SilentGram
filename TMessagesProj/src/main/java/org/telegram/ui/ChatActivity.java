@@ -360,7 +360,7 @@ import java.io.FileWriter;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.URLDecoder;
-import com.startapp.sdk.ads.nativead.NativeAdDetails;
+import com.google.android.gms.ads.nativead.NativeAd;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
@@ -11770,7 +11770,7 @@ public class ChatActivity extends BaseFragment implements
             };
             SilentAdsManager.getInstance().addPoolListener(silentBotStripPoolListener);
         }
-        NativeAdDetails ad = SilentAdsManager.getInstance().takeAd();
+        NativeAd ad = SilentAdsManager.getInstance().takeAd();
         if (ad == null) {
             SilentAdsManager.getInstance().ensureLoaded();
             return;
@@ -40107,8 +40107,8 @@ public class ChatActivity extends BaseFragment implements
         private TreeSet<Integer> silentAdSlots;
         /** Set by the older-history load path before updateRowsInternal so new slots may appear in the newly loaded range. Consumed by updateRowsInternal. */
         private boolean silentAdSlotGrowthAllowed;
-        /** Slot key -> loaded Start.io NativeAdDetails. Key -1 is the end ad; other keys are message indices. */
-        private android.util.SparseArray<NativeAdDetails> silentSlotAds = new android.util.SparseArray<>();
+        /** Slot key -> loaded NativeAd. Key -1 is the end ad; other keys are message indices. Owned by this adapter; destroyed in silentDestroyAds(). */
+        private android.util.SparseArray<NativeAd> silentSlotAds = new android.util.SparseArray<>();
         /** Slots the user closed with the X (no ad is loaded for them again this session). */
         private HashSet<Integer> silentDismissedSlots = new HashSet<>();
         /** Middle-ad count at the last row computation (bulk-delete guard). */
@@ -40293,10 +40293,10 @@ public class ChatActivity extends BaseFragment implements
                 silentPoolListener = null;
             }
             for (int i = 0; i < silentSlotAds.size(); i++) {
-                NativeAdDetails ad = silentSlotAds.valueAt(i);
+                NativeAd ad = silentSlotAds.valueAt(i);
                 if (ad != null) {
                     try {
-                        ad.unregisterView();
+                        ad.destroy();
                     } catch (Throwable ignored) {
                     }
                 }
@@ -40353,7 +40353,7 @@ public class ChatActivity extends BaseFragment implements
             boolean changed = false;
             int n = getMessages().size();
             if (n > 0 && silentAdEndRow >= 0 && silentSlotAds.get(SILENT_AD_END_SLOT) == null && !silentDismissedSlots.contains(SILENT_AD_END_SLOT)) {
-                NativeAdDetails ad = SilentAdsManager.getInstance().takeAd();
+                NativeAd ad = SilentAdsManager.getInstance().takeAd();
                 if (ad != null) {
                     silentSlotAds.put(SILENT_AD_END_SLOT, ad);
                     notifyItemChanged(silentAdEndRow);
@@ -40365,7 +40365,7 @@ public class ChatActivity extends BaseFragment implements
                     if (s >= n || silentSlotAds.get(s) != null || silentDismissedSlots.contains(s)) {
                         continue;
                     }
-                    NativeAdDetails ad = SilentAdsManager.getInstance().takeAd();
+                    NativeAd ad = SilentAdsManager.getInstance().takeAd();
                     if (ad == null) {
                         break;
                     }
@@ -41038,7 +41038,7 @@ public class ChatActivity extends BaseFragment implements
                 }
                 return;
             }
-            NativeAdDetails ad = silentSlotAds.get(slot);
+            NativeAd ad = silentSlotAds.get(slot);
             if (ad == null) {
                 ad = SilentAdsManager.getInstance().takeAd();
                 if (ad != null) {
@@ -41059,10 +41059,10 @@ public class ChatActivity extends BaseFragment implements
             adView.setPlacement(slot == SILENT_AD_END_SLOT ? "channel-end" : "channel-mid", ChatActivity.this.getSilentAdsDialogLabel());
             adView.setOnCloseListener(() -> ChatActivity.this.onSilentAdClose(() -> {
                 silentDismissedSlots.add(dismissSlot);
-                NativeAdDetails old = silentSlotAds.get(dismissSlot);
+                NativeAd old = silentSlotAds.get(dismissSlot);
                 if (old != null) {
                     try {
-                        old.unregisterView();
+                        old.destroy();
                     } catch (Throwable ignored) {
                     }
                     silentSlotAds.remove(dismissSlot);
