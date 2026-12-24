@@ -40,8 +40,7 @@ import org.telegram.ui.Components.LayoutHelper;
  * dark-glass cards, verified blue ticks, and interactive project pill cards:
  *   • Who the team is — a Pakistani developers team, NOT an illegal hacking
  *     group. Ethical security research, bug bounty hunting, project research.
- *   • Owner: Fatima Qazmi. Developer / Co-founder / Co-owner: Muhammad Arslan
- *     ("Nothing is impossible").
+ *   • Developer / Co-founder / Co-owner: Muhammad Arslan ("Nothing is impossible").
  *   • The developer — real name, date of birth, city, contact.
  *   • All projects: Silent Hosting, Silent AI, SilentGram, Real Earn Team,
  *     Silent Exchange, Silent Studio, Silent VPN, Pak Sim Database.
@@ -150,7 +149,6 @@ public class SilentTeamActivity extends BaseFragment {
         // 3. People Glass Card.
         LinearLayout peopleCard = createGlassCard(context, layout);
         addCardHeader(peopleCard, context, LocaleController.getString(R.string.SilentTeamPeople));
-        addPlainRow(peopleCard, context, LocaleController.getString(R.string.SilentOwnedBy), SilentBranding.OWNER_NAME, true, true, true);
         addLinkRow(peopleCard, context, LocaleController.getString(R.string.SilentTeamDeveloper), SilentBranding.DEVELOPER_ALIAS + "  •  " + SilentBranding.DEVELOPER_REAL_NAME, SilentBranding.DEVELOPER_USERNAME, true, true);
         addPlainRow(peopleCard, context, LocaleController.getString(R.string.SilentTeamRole), LocaleController.getString(R.string.SilentTeamRoleValue), false, false, true);
         addPlainRow(peopleCard, context, LocaleController.getString(R.string.SilentTeamDob), "15-05-2004", false, false, true);

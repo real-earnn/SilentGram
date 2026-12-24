@@ -164,8 +164,6 @@ public class SilentDeveloperActivity extends BaseFragment {
         // 4. Credits Glass Card.
         LinearLayout creditsCard = createGlassCard(context, layout);
         addCardHeader(creditsCard, context, LocaleController.getString(R.string.SilentCredits));
-        // Owned by Fatima Qazmi — plain text, NOT clickable, with blue tick.
-        addPlainRow(creditsCard, context, LocaleController.getString(R.string.SilentOwnedBy), SilentBranding.OWNER_NAME, true, true);
         // Developed by Nothing is impossible — clickable, opens @only_possible0, with blue tick.
         addLinkRow(creditsCard, context, LocaleController.getString(R.string.SilentDevelopedBy), SilentBranding.DEVELOPER_ALIAS, SilentBranding.DEVELOPER_USERNAME, true, false);
 
