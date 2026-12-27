@@ -457,36 +457,27 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
         CharSequence text = enterView.getFieldText();
         Emoji.EmojiSpan[] emojiSpans = (text instanceof Spanned) ? ((Spanned) text).getSpans(Math.max(0, selectionEnd - 24), selectionEnd, Emoji.EmojiSpan.class) : null;
         if (emojiSpans != null && emojiSpans.length > 0 && SharedConfig.suggestAnimatedEmoji && UserConfig.getInstance(currentAccount).isPremium()) {
-            Emoji.EmojiSpan lastEmoji = emojiSpans[emojiSpans.length - 1];
+            Emoji.EmojiSpan lastEmoji = null;
+            Spanned spanned = (Spanned) text;
+            for (int i = emojiSpans.length - 1; i >= 0; --i) {
+                Emoji.EmojiSpan span = emojiSpans[i];
+                if (span != null && spanned.getSpanEnd(span) == selectionStart) {
+                    lastEmoji = span;
+                    break;
+                }
+            }
             if (lastEmoji != null) {
-                int emojiStart = ((Spanned) text).getSpanStart(lastEmoji);
-                int emojiEnd   = ((Spanned) text).getSpanEnd(lastEmoji);
-                if (selectionStart == emojiEnd) {
+                int emojiStart = spanned.getSpanStart(lastEmoji);
+                int emojiEnd   = spanned.getSpanEnd(lastEmoji);
+                if (selectionStart == emojiEnd && emojiStart >= 0 && emojiEnd > emojiStart) {
                     String emoji = text.toString().substring(emojiStart, emojiEnd);
                     show = true;
                     createListView();
-//                    containerView.setVisibility(View.VISIBLE);
                     arrowToSpan = lastEmoji;
                     arrowToStart = arrowToEnd = null;
-                    // SilentGram: count a run of identical plain emojis ending
-                    // at the cursor — N copies select the Nth imported pack's
-                    // premium (1 plain -> 1st pack, 2 plain -> 2nd pack, ...).
-                    int runCount = 1;
-                    int emojiLen = emojiEnd - emojiStart;
-                    if (emojiLen > 0) {
-                        String fullText = text.toString();
-                        for (int i = emojiStart - emojiLen; i >= 0; i -= emojiLen) {
-                            if (fullText.substring(i, i + emojiLen).equals(emoji)) {
-                                runCount++;
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    stackedRunCount = runCount;
-                    stackedRunStart = emojiStart - (runCount - 1) * emojiLen;
-                    stackedRunEnd = emojiEnd;
-                    searchAnimated(emoji, runCount);
+                    stackedRunCount = 0;
+                    stackedRunStart = stackedRunEnd = -1;
+                    searchAnimated(emoji);
                     if (containerView != null) {
                         containerView.invalidate();
                     }
@@ -498,7 +489,6 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
             if ((aspans == null || aspans.length == 0) && selectionEnd < 52) {
                 show = true;
                 createListView();
-//                containerView.setVisibility(View.VISIBLE);
                 arrowToSpan = null;
                 stackedRunCount = 0;
                 stackedRunStart = stackedRunEnd = -1;
@@ -639,7 +629,7 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
         }
     }
 
-    private void searchAnimated(String emoji, int runCount) {
+    private void searchAnimated(String emoji) {
         if (emoji == null) {
             return;
         }
@@ -661,7 +651,7 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
         searchRunnable = () -> {
             ArrayList<MediaDataController.KeywordResult> standard = new ArrayList<>(1);
             standard.add(new MediaDataController.KeywordResult(emoji, null));
-            MediaDataController.getInstance(currentAccount).fillWithAnimatedEmoji(standard, 15, false, false, false, emoji, runCount, () -> {
+            MediaDataController.getInstance(currentAccount).fillWithAnimatedEmoji(standard, 30, false, false, false, () -> {
                 if (id == lastQueryId) {
                     lastQuery = emoji;
                     lastQueryType = 2;
@@ -686,7 +676,7 @@ public class SuggestEmojiView extends FrameLayout implements NotificationCenter.
             });
         };
         if (keywordResults == null || keywordResults.isEmpty()) {
-            AndroidUtilities.runOnUIThread(searchRunnable, 600);
+            AndroidUtilities.runOnUIThread(searchRunnable, 150);
         } else {
             searchRunnable.run();
         }

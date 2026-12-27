@@ -6416,16 +6416,33 @@ public class MessageObject {
     }
 
     public static CharSequence formatRichMessage(TL_iv.RichMessage richMessage, boolean isOut) {
-        return formatRichMessage(richMessage, isOut, false, 1024);
+        return formatRichMessage(richMessage, isOut, false, 1024, false);
+    }
+    public static CharSequence formatRichMessageForNotification(TL_iv.RichMessage richMessage, boolean isOut) {
+        CharSequence formatted = formatRichMessage(richMessage, isOut, false, 1024, true);
+        if (formatted == null) {
+            return "";
+        }
+        String s = formatted.toString().replace("\r\n", "\n").replaceAll("\n{3,}", "\n\n").trim();
+        return s;
     }
     public static CharSequence formatRichMessage(TL_iv.RichMessage richMessage, boolean isOut, boolean photoViewer, int maxLength) {
+        return formatRichMessage(richMessage, isOut, photoViewer, maxLength, false);
+    }
+    public static CharSequence formatRichMessage(TL_iv.RichMessage richMessage, boolean isOut, boolean photoViewer, int maxLength, boolean multiline) {
         final SpannableStringBuilder out = new SpannableStringBuilder();
+        final String sep = multiline ? "\n" : "  ";
         if (richMessage != null) {
             final ArrayList<TL_iv.PageBlock> blocks = TL_iv.pageBlockGroup.unwrap(richMessage.blocks);
             for (int i = 0 ; i < blocks.size(); ++i) {
                 final TL_iv.PageBlock block = blocks.get(i);
-                if (i > 0) out.append("  ");
-                formatRichBlock(block, isOut, photoViewer, maxLength, out, richMessage);
+                int before = out.length();
+                if (before > 0) out.append(sep);
+                int contentStart = out.length();
+                formatRichBlock(block, isOut, photoViewer, maxLength, out, richMessage, multiline);
+                if (out.length() == contentStart && before > 0) {
+                    out.delete(before, out.length());
+                }
                 if (out.length() >= maxLength) {
                     out.delete(maxLength, out.length());
                     out.append("…");
@@ -6448,6 +6465,10 @@ public class MessageObject {
         return span(enabled ? "✅" : "☑️", enabled ? R.drawable.iv_checkbox_on : R.drawable.iv_checkbox_off);
     }
     public static CharSequence formatRichBlock(TL_iv.PageBlock block, boolean isOut, boolean photoViewer, int maxLength, SpannableStringBuilder out, TL_iv.RichMessage richMessage) {
+        return formatRichBlock(block, isOut, photoViewer, maxLength, out, richMessage, false);
+    }
+    public static CharSequence formatRichBlock(TL_iv.PageBlock block, boolean isOut, boolean photoViewer, int maxLength, SpannableStringBuilder out, TL_iv.RichMessage richMessage, boolean multiline) {
+        final String sep = multiline ? "\n" : "  ";
         if (
             block instanceof TL_iv.pageBlockTitle ||
             block instanceof TL_iv.pageBlockHeader ||
@@ -6471,8 +6492,8 @@ public class MessageObject {
         } else if (block instanceof TL_iv.pageBlockBlockquoteBlocks) {
             final TL_iv.pageBlockBlockquoteBlocks quote = (TL_iv.pageBlockBlockquoteBlocks) block;
             for (int i = 0; i < quote.blocks.size(); ++i) {
-                if (i > 0) out.append("  ");
-                formatRichBlock(quote.blocks.get(i), isOut, photoViewer, maxLength, out, richMessage);
+                if (i > 0) out.append(sep);
+                formatRichBlock(quote.blocks.get(i), isOut, photoViewer, maxLength, out, richMessage, multiline);
                 if (out.length() >= maxLength) {
                     out.delete(maxLength, out.length());
                     out.append("…");
@@ -6488,7 +6509,7 @@ public class MessageObject {
         } else if (block instanceof TL_iv.pageBlockMap) {
             out.append(getString(R.string.Map));
             if (block.caption != null && !(block.caption.text instanceof TL_iv.textEmpty)) {
-                out.append("  ");
+                out.append(sep);
                 formatRichText(block.caption.text, isOut, photoViewer, maxLength, out, 0);
             }
         } else if (block instanceof TL_iv.pageBlockPreformatted) {
@@ -6496,7 +6517,7 @@ public class MessageObject {
         } else if (block instanceof TL_iv.pageBlockList) {
             final TL_iv.pageBlockList list = (TL_iv.pageBlockList) block;
             for (int j = 0; j < list.items.size(); ++j) {
-                if (j > 0) out.append("  ");
+                if (j > 0) out.append(sep);
                 final TL_iv.PageListItem item = list.items.get(j);
                 if (item instanceof TL_iv.TL_pageListItemText) {
                     final TL_iv.TL_pageListItemText i = (TL_iv.TL_pageListItemText) item;
@@ -6514,9 +6535,9 @@ public class MessageObject {
                         out.append("• ");
                     }
                     for (int k = 0; k < i.blocks.size(); ++k) {
-                        if (k > 0) out.append("  ");
+                        if (k > 0) out.append(sep);
                         final TL_iv.PageBlock block0 = i.blocks.get(k);
-                        formatRichBlock(block0, isOut, photoViewer, maxLength, out, richMessage);
+                        formatRichBlock(block0, isOut, photoViewer, maxLength, out, richMessage, multiline);
                         if (out.length() >= maxLength) {
                             out.delete(maxLength, out.length());
                             out.append("…");
@@ -6533,7 +6554,7 @@ public class MessageObject {
         } else if (block instanceof TL_iv.pageBlockOrderedList) {
             final TL_iv.pageBlockOrderedList list = (TL_iv.pageBlockOrderedList) block;
             for (int j = 0; j < list.items.size(); ++j) {
-                if (j > 0) out.append("  ");
+                if (j > 0) out.append(sep);
                 final TL_iv.PageListOrderedItem item = list.items.get(j);
                 if (item instanceof TL_iv.TL_pageListOrderedItemText) {
                     final TL_iv.TL_pageListOrderedItemText i = (TL_iv.TL_pageListOrderedItemText) item;
@@ -6551,9 +6572,9 @@ public class MessageObject {
                         out.append(checkboxSpan(i.checked)).append(" ");
                     }
                     for (int k = 0; k < i.blocks.size(); ++k) {
-                        if (k > 0) out.append("  ");
+                        if (k > 0) out.append(sep);
                         final TL_iv.PageBlock block0 = i.blocks.get(k);
-                        formatRichBlock(block0, isOut, photoViewer, maxLength, out, richMessage);
+                        formatRichBlock(block0, isOut, photoViewer, maxLength, out, richMessage, multiline);
                         if (out.length() >= maxLength) {
                             out.delete(maxLength, out.length());
                             out.append("…");
@@ -6606,11 +6627,11 @@ public class MessageObject {
                 out.append(span("📎", R.drawable.msg_filled_data_files)).append(" ").append(TextUtils.isEmpty(name) ? getString(R.string.AttachDocument) : name);
             }
         } else if (block instanceof TL_iv.pageBlockCover) {
-            formatRichBlock(((TL_iv.pageBlockCover) block).cover, isOut, photoViewer, maxLength, out, richMessage);
+            formatRichBlock(((TL_iv.pageBlockCover) block).cover, isOut, photoViewer, maxLength, out, richMessage, multiline);
         } else if (block instanceof TL_iv.pageBlockPhoto) {
-            out.append(getString(R.string.AttachPhoto));
+            out.append(multiline ? "\uD83D\uDDBC " : "").append(getString(R.string.AttachPhoto));
         } else if (block instanceof TL_iv.pageBlockVideo) {
-            out.append(getString(R.string.AttachVideo));
+            out.append(multiline ? "\uD83D\uDCF9 " : "").append(getString(R.string.AttachVideo));
         } else if (block instanceof TL_iv.pageBlockCollage) {
             out.append(getString(R.string.AccDescrCollage));
         } else if (block instanceof TL_iv.pageBlockSlideshow) {

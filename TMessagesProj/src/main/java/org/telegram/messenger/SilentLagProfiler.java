@@ -1365,7 +1365,10 @@ public class SilentLagProfiler {
             b.total = fds.length;
             for (File fd : fds) {
                 try {
-                    String target = fd.getCanonicalPath();
+                    String target = Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP
+                            ? android.system.Os.readlink(fd.getAbsolutePath())
+                            : fd.getCanonicalPath();
+                    if (target == null) target = "";
                     if (target.contains("socket:")) b.sockets++;
                     else if (target.contains("dmabuf") || target.contains("kgsl") || target.contains("mali") || target.contains("sync_file")) b.dmabuf++;
                     else if (target.contains("anon_inode:")) b.anonInode++;

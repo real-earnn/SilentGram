@@ -200,7 +200,9 @@ public class BubbleActivity extends BasePermissionsActivity implements INavigati
             lockRunnable = null;
         }
         finished = true;
-        instance = null;
+        if (instance == this) {
+            instance = null;
+        }
     }
 
     public void presentFragment(BaseFragment fragment) {
@@ -216,22 +218,34 @@ public class BubbleActivity extends BasePermissionsActivity implements INavigati
         super.onPause();
         actionBarLayout.onPause();
         ApplicationLoader.externalInterfacePaused = true;
+        org.telegram.messenger.SilentDownloadNotificationService.onAppForegroundChanged(true);
         onPasscodePause();
         if (passcodeView != null) {
             passcodeView.onPause();
         }
-        instance = null;
+        if (instance == this) {
+            instance = null;
+        }
     }
 
     @Override
     protected void onDestroy() {
+        if (actionBarLayout != null) {
+            try {
+                actionBarLayout.removeAllFragments();
+            } catch (Throwable e) {
+                FileLog.e(e);
+            }
+        }
         super.onDestroy();
         if (currentAccount != -1) {
             AccountInstance.getInstance(currentAccount).getNotificationsController().setOpenedInBubble(dialogId, false);
             AccountInstance.getInstance(currentAccount).getConnectionsManager().setAppPaused(false, false);
         }
         onFinish();
-        instance = null;
+        if (instance == this) {
+            instance = null;
+        }
     }
 
     @Override
@@ -265,6 +279,7 @@ public class BubbleActivity extends BasePermissionsActivity implements INavigati
         super.onResume();
         actionBarLayout.onResume();
         ApplicationLoader.externalInterfacePaused = false;
+        org.telegram.messenger.SilentDownloadNotificationService.onAppForegroundChanged(false);
         onPasscodeResume();
         if (passcodeView.getVisibility() != View.VISIBLE) {
             actionBarLayout.onResume();

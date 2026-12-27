@@ -9589,7 +9589,7 @@ public class MediaDataController extends BaseController {
                         if (stackedHere && set != stackedTargetPack) {
                             continue;
                         }
-                        if (set != null && set.packs != null) {
+                        if (set != null && set.packs != null && !set.packs.isEmpty()) {
                             for (int k = 0; k < set.packs.size(); ++k) {
                                 TLRPC.TL_stickerPack pack = set.packs.get(k);
                                 if (pack != null && pack.emoticon != null && pack.emoticon.replace("\uFE0F", "").contains(emoji)) {

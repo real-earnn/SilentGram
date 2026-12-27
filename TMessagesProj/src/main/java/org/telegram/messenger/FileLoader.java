@@ -621,6 +621,7 @@ public class FileLoader extends BaseController {
             fileName = name;
         }
         LoadOperationUIObject uiObject = loadOperationPathsUI.remove(fileName);
+        SilentDownloadNotificationService.onDownloadCancelled(fileName);
         Runnable runnable = uiObject != null ? uiObject.loadInternalRunnable : null;
         boolean removed = uiObject != null;
         if (runnable != null) {
@@ -644,6 +645,7 @@ public class FileLoader extends BaseController {
         if (operation == null) return;
         final String fileName = operation.getFileName();
         LoadOperationUIObject uiObject = loadOperationPathsUI.remove(fileName);
+        SilentDownloadNotificationService.onDownloadCancelled(fileName);
         Runnable runnable = uiObject != null ? uiObject.loadInternalRunnable : null;
         boolean removed = uiObject != null;
         if (runnable != null) {

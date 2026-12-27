@@ -2018,10 +2018,14 @@ public class NotificationsController extends BaseController implements Notificat
             return LocaleController.getString(R.string.NotificationHiddenMessage);
         } else {
             boolean isChannel = ChatObject.isChannel(chat) && !chat.megagroup;
-            if (messageObject.messageOwner != null && messageObject.messageOwner.rich_message != null) {
-                return messageObject.messageText.toString();
-            }
             if (dialogPreviewEnabled && (chat_id == 0 && fromId != 0 && preferences.getBoolean("EnablePreviewAll", true) || chat_id != 0 && (!isChannel && preferences.getBoolean("EnablePreviewGroup", true) || isChannel && preferences.getBoolean("EnablePreviewChannel", true)))) {
+                if (messageObject.messageOwner != null && messageObject.messageOwner.rich_message != null) {
+                    CharSequence richText = MessageObject.formatRichMessageForNotification(messageObject.messageOwner.rich_message, false);
+                    if (!TextUtils.isEmpty(richText)) {
+                        return richText.toString();
+                    }
+                    return messageObject.messageText != null ? messageObject.messageText.toString() : "";
+                }
                 if (messageObject.messageOwner instanceof TLRPC.TL_messageService) {
                     userName[0] = null;
                     if (messageObject.messageOwner.action instanceof TLRPC.TL_messageActionGramTransfer) {
@@ -2755,7 +2759,15 @@ public class NotificationsController extends BaseController implements Notificat
                             text[0] = true;
                         }
                     } else {
-                        if (messageObject.isMediaEmpty()) {
+                        if (messageObject.messageOwner != null && messageObject.messageOwner.rich_message != null) {
+                            CharSequence richText = !shortMessage ? MessageObject.formatRichMessageForNotification(messageObject.messageOwner.rich_message, false) : null;
+                            if (!TextUtils.isEmpty(richText)) {
+                                msg = LocaleController.formatString(R.string.NotificationMessageText, name, richText);
+                                text[0] = true;
+                            } else {
+                                msg = LocaleController.formatString(R.string.NotificationMessageNoText, name);
+                            }
+                        } else if (messageObject.isMediaEmpty()) {
                             if (!shortMessage) {
                                 if (!TextUtils.isEmpty(messageObject.messageOwner.message)) {
                                     msg = LocaleController.formatString(R.string.NotificationMessageText, name, messageObject.messageOwner.message);
@@ -3160,7 +3172,15 @@ public class NotificationsController extends BaseController implements Notificat
                             msg = messageObject.messageText.toString();
                         }
                     } else if (ChatObject.isChannel(chat) && !chat.megagroup) {
-                        if (messageObject.isMediaEmpty()) {
+                        if (messageObject.messageOwner != null && messageObject.messageOwner.rich_message != null) {
+                            CharSequence richText = !shortMessage ? MessageObject.formatRichMessageForNotification(messageObject.messageOwner.rich_message, false) : null;
+                            if (!TextUtils.isEmpty(richText)) {
+                                msg = LocaleController.formatString(R.string.NotificationMessageText, name, richText);
+                                text[0] = true;
+                            } else {
+                                msg = LocaleController.formatString(R.string.ChannelMessageNoText, name);
+                            }
+                        } else if (messageObject.isMediaEmpty()) {
                             if (!shortMessage && !TextUtils.isEmpty(messageObject.messageOwner.message)) {
                                 msg = LocaleController.formatString(R.string.NotificationMessageText, name, messageObject.messageOwner.message);
                                 text[0] = true;
@@ -3242,7 +3262,14 @@ public class NotificationsController extends BaseController implements Notificat
                             }
                         }
                     } else {
-                        if (messageObject.isMediaEmpty()) {
+                        if (messageObject.messageOwner != null && messageObject.messageOwner.rich_message != null) {
+                            CharSequence richText = !shortMessage ? MessageObject.formatRichMessageForNotification(messageObject.messageOwner.rich_message, false) : null;
+                            if (!TextUtils.isEmpty(richText)) {
+                                msg = LocaleController.formatString(R.string.NotificationMessageGroupText, name, getTitle(chat), richText);
+                            } else {
+                                msg = LocaleController.formatString(R.string.NotificationMessageGroupNoText, name, getTitle(chat));
+                            }
+                        } else if (messageObject.isMediaEmpty()) {
                             if (!shortMessage && !TextUtils.isEmpty(messageObject.messageOwner.message)) {
                                 msg = LocaleController.formatString(R.string.NotificationMessageGroupText, name, getTitle(chat), messageObject.messageOwner.message);
                             } else {

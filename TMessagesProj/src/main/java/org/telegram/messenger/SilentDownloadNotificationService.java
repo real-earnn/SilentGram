@@ -24,17 +24,19 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * SilentGram WhatsApp-style Download Progress Notification & Foreground Service.
+ * SilentGram Background-Only Download Progress Notification & Foreground Service.
  *
- * Shows a clean, silent progress bar notification in the top shade while any
- * user-initiated file/video/audio/document download is active:
- *   Title:    Movie_1080p.mp4  (or "Downloading 2 files")
- *   Subtext:  145.2 MB / 950.0 MB • 15%
- *   Progress: native horizontal progress bar
- *
- * Runs as a dataSync Foreground Service so Android does not suspend or kill
- * large downloads when the app is minimized or the screen turns off.
- * Throttled to <= 1 notification update per 800ms so it adds ZERO UI overhead.
+ * Behavior:
+ * - While SilentGram is open in the foreground, downloads are tracked silently in memory
+ *   with ZERO notification clutter. Opening/resuming SilentGram immediately clears any
+ *   ongoing download progress or "Download complete" notification.
+ * - As soon as the user minimizes SilentGram while a download is active, this service
+ *   promotes itself to a dataSync Foreground Service with a live horizontal progress bar
+ *   so Android does not kill large downloads in the background.
+ * - If a download finishes while SilentGram is still in the background, a silent
+ *   "Download complete" notification is shown (auto-cleared when the user opens the app).
+ * - Automatically prunes cancelled, paused, or completed FileLoader entries so a stale
+ *   progress bar never gets stuck in the shade.
  */
 public class SilentDownloadNotificationService extends Service {
 
@@ -43,15 +45,18 @@ public class SilentDownloadNotificationService extends Service {
     private static final int NOTIFICATION_DONE_ID = 9453;
     private static final long MIN_UPDATE_INTERVAL_MS = 800L;
     private static final long STALE_ENTRY_TIMEOUT_MS = 120_000L;
+    private static final long WATCHDOG_INTERVAL_MS = 5_000L;
 
     private static final class Entry {
+        final int account;
         final String fileKey;
         final String displayName;
         long loadedBytes;
         long totalBytes;
         long lastActivityMs;
 
-        Entry(String fileKey, String displayName, long totalBytes) {
+        Entry(int account, String fileKey, String displayName, long totalBytes) {
+            this.account = account;
             this.fileKey = fileKey;
             this.displayName = displayName;
             this.totalBytes = totalBytes;
@@ -64,7 +69,34 @@ public class SilentDownloadNotificationService extends Service {
     private static volatile long lastNotifyMs;
     private static volatile boolean channelCreated;
 
+    private static boolean isAppInBackground() {
+        return ApplicationLoader.mainInterfacePaused && ApplicationLoader.externalInterfacePaused;
+    }
+
+    public static void onAppForegroundChanged(boolean inBackground) {
+        if (!inBackground) {
+            // App is visible to the user: hide progress notification, stop FGS, and clear completed notice.
+            stopServiceNow(true);
+            return;
+        }
+        // App moved to background: if any tracked download is still genuinely loading, show FGS notification.
+        boolean hasActive;
+        synchronized (activeDownloads) {
+            pruneInactiveLocked();
+            hasActive = !activeDownloads.isEmpty();
+        }
+        if (hasActive) {
+            ensureServiceStartedAndUpdate(true);
+        } else {
+            stopServiceNow(false);
+        }
+    }
+
     public static void onDownloadStarted(TLRPC.Document document, MessageObject parentObject) {
+        onDownloadStarted(UserConfig.selectedAccount, document, parentObject);
+    }
+
+    public static void onDownloadStarted(int account, TLRPC.Document document, MessageObject parentObject) {
         if (document == null || parentObject == null) {
             return;
         }
@@ -89,13 +121,15 @@ public class SilentDownloadNotificationService extends Service {
         synchronized (activeDownloads) {
             Entry existing = activeDownloads.get(fileKey);
             if (existing == null) {
-                activeDownloads.put(fileKey, new Entry(fileKey, displayName, totalSize));
+                activeDownloads.put(fileKey, new Entry(account, fileKey, displayName, totalSize));
             } else {
                 existing.totalBytes = Math.max(existing.totalBytes, totalSize);
                 existing.lastActivityMs = SystemClock.elapsedRealtime();
             }
         }
-        ensureServiceStartedAndUpdate(true);
+        if (isAppInBackground()) {
+            ensureServiceStartedAndUpdate(true);
+        }
     }
 
     public static void onDownloadProgress(String fileKey, long loadedBytes, long totalBytes) {
@@ -117,10 +151,23 @@ public class SilentDownloadNotificationService extends Service {
         if (!found) {
             return;
         }
+        if (!isAppInBackground()) {
+            if (instance != null) {
+                stopServiceNow(false);
+            }
+            return;
+        }
         long now = SystemClock.elapsedRealtime();
         if (now - lastNotifyMs >= MIN_UPDATE_INTERVAL_MS) {
             ensureServiceStartedAndUpdate(false);
         }
+    }
+
+    public static void onDownloadCancelled(String fileKey) {
+        if (TextUtils.isEmpty(fileKey)) {
+            return;
+        }
+        onDownloadFinished(fileKey, false);
     }
 
     public static void onDownloadFinished(String fileKey, boolean success) {
@@ -131,34 +178,49 @@ public class SilentDownloadNotificationService extends Service {
         boolean hasRemaining;
         synchronized (activeDownloads) {
             removed = activeDownloads.remove(fileKey);
-            pruneStaleLocked();
+            pruneInactiveLocked();
             hasRemaining = !activeDownloads.isEmpty();
         }
         if (removed == null) {
             return;
         }
-        if (success && removed.totalBytes >= 1024L * 1024L) {
+        boolean inBg = isAppInBackground();
+        if (success && inBg && removed.totalBytes >= 1024L * 1024L) {
             showCompletedNotification(removed.displayName, removed.totalBytes);
         }
-        if (hasRemaining) {
+        if (hasRemaining && inBg) {
             ensureServiceStartedAndUpdate(true);
         } else {
-            stopServiceNow();
+            stopServiceNow(!inBg);
         }
     }
 
-    private static void pruneStaleLocked() {
+    private static void pruneInactiveLocked() {
         long now = SystemClock.elapsedRealtime();
         Iterator<Map.Entry<String, Entry>> it = activeDownloads.entrySet().iterator();
         while (it.hasNext()) {
             Entry e = it.next().getValue();
             if (now - e.lastActivityMs > STALE_ENTRY_TIMEOUT_MS) {
                 it.remove();
+                continue;
+            }
+            // Also drop entries whose FileLoader operation was already cancelled/paused/finished.
+            if (now - e.lastActivityMs > 2_000L && UserConfig.isValidAccount(e.account)) {
+                try {
+                    if (!FileLoader.getInstance(e.account).isLoadingFile(e.fileKey)) {
+                        it.remove();
+                    }
+                } catch (Throwable ignored) {
+                }
             }
         }
     }
 
     private static void ensureServiceStartedAndUpdate(boolean force) {
+        if (!isAppInBackground()) {
+            stopServiceNow(false);
+            return;
+        }
         Context ctx = ApplicationLoader.applicationContext;
         if (ctx == null) {
             return;
@@ -175,7 +237,11 @@ public class SilentDownloadNotificationService extends Service {
         }
         try {
             Intent intent = new Intent(ctx, SilentDownloadNotificationService.class);
-            ctx.startService(intent);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(intent);
+            } else {
+                ctx.startService(intent);
+            }
         } catch (Throwable e) {
             // Android 12+ background FGS restriction fallback: still show progress notification directly.
             try {
@@ -188,18 +254,23 @@ public class SilentDownloadNotificationService extends Service {
         }
     }
 
-    private static void stopServiceNow() {
+    private static void stopServiceNow(boolean cancelDoneNotification) {
         Context ctx = ApplicationLoader.applicationContext;
         SilentDownloadNotificationService svc = instance;
         if (svc != null) {
             AndroidUtilities.runOnUIThread(() -> {
                 SilentDownloadNotificationService s = instance;
                 if (s != null) {
-                    boolean empty;
-                    synchronized (activeDownloads) {
-                        empty = activeDownloads.isEmpty();
+                    boolean shouldStop;
+                    if (!isAppInBackground()) {
+                        shouldStop = true;
+                    } else {
+                        synchronized (activeDownloads) {
+                            pruneInactiveLocked();
+                            shouldStop = activeDownloads.isEmpty();
+                        }
                     }
-                    if (empty) {
+                    if (shouldStop) {
                         s.stopSelf();
                     }
                 }
@@ -207,7 +278,11 @@ public class SilentDownloadNotificationService extends Service {
         }
         if (ctx != null) {
             try {
-                NotificationManagerCompat.from(ctx).cancel(NOTIFICATION_ID);
+                NotificationManagerCompat nm = NotificationManagerCompat.from(ctx);
+                nm.cancel(NOTIFICATION_ID);
+                if (cancelDoneNotification) {
+                    nm.cancel(NOTIFICATION_DONE_ID);
+                }
             } catch (Throwable ignored) {
             }
         }
@@ -225,7 +300,7 @@ public class SilentDownloadNotificationService extends Service {
                         "File Downloads",
                         NotificationManager.IMPORTANCE_LOW
                 );
-                ch.setDescription("Shows live download progress for files and media");
+                ch.setDescription("Shows live download progress while SilentGram is in the background");
                 ch.setSound(null, null);
                 ch.enableVibration(false);
                 ch.setShowBadge(false);
@@ -247,7 +322,7 @@ public class SilentDownloadNotificationService extends Service {
     }
 
     private static Notification buildProgressNotification(Context ctx) {
-        if (ctx == null) {
+        if (ctx == null || !isAppInBackground()) {
             return null;
         }
         ensureChannel(ctx);
@@ -256,7 +331,7 @@ public class SilentDownloadNotificationService extends Service {
         long loadedSum = 0;
         long totalSum = 0;
         synchronized (activeDownloads) {
-            pruneStaleLocked();
+            pruneInactiveLocked();
             count = activeDownloads.size();
             if (count == 0) {
                 return null;
@@ -308,7 +383,7 @@ public class SilentDownloadNotificationService extends Service {
 
     private static void showCompletedNotification(String displayName, long totalBytes) {
         Context ctx = ApplicationLoader.applicationContext;
-        if (ctx == null) {
+        if (ctx == null || !isAppInBackground()) {
             return;
         }
         try {
@@ -328,6 +403,29 @@ public class SilentDownloadNotificationService extends Service {
         } catch (Throwable ignored) {
         }
     }
+
+    private final Runnable watchdogRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (instance != SilentDownloadNotificationService.this) {
+                return;
+            }
+            if (!isAppInBackground()) {
+                stopSelf();
+                return;
+            }
+            boolean empty;
+            synchronized (activeDownloads) {
+                pruneInactiveLocked();
+                empty = activeDownloads.isEmpty();
+            }
+            if (empty) {
+                stopSelf();
+            } else {
+                AndroidUtilities.runOnUIThread(this, WATCHDOG_INTERVAL_MS);
+            }
+        }
+    };
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -355,6 +453,8 @@ public class SilentDownloadNotificationService extends Service {
             } catch (Throwable ignored) {
             }
         }
+        AndroidUtilities.cancelRunOnUIThread(watchdogRunnable);
+        AndroidUtilities.runOnUIThread(watchdogRunnable, WATCHDOG_INTERVAL_MS);
         return START_NOT_STICKY;
     }
 
@@ -383,7 +483,10 @@ public class SilentDownloadNotificationService extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
-        instance = null;
+        AndroidUtilities.cancelRunOnUIThread(watchdogRunnable);
+        if (instance == this) {
+            instance = null;
+        }
         try {
             stopForeground(true);
         } catch (Throwable ignored) {

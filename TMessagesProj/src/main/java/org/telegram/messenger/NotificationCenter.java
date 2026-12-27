@@ -1297,6 +1297,12 @@ public class NotificationCenter {
             }
             for (int a = 0; a < sz; a++) {
                 NotificationCenterDelegate d = list.get(a);
+                if (d instanceof WeakDelegate) {
+                    d = ((WeakDelegate) d).reference.get();
+                } else if (d instanceof WeakObserversGroupImpl) {
+                    d = ((WeakObserversGroupImpl) d).reference.get();
+                }
+                if (d == null) continue;
                 if (d instanceof BaseFragment) {
                     if (((BaseFragment) d).isFinished) leakedFragments++;
                 } else if (d instanceof BottomSheet) {

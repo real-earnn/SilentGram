@@ -1480,7 +1480,7 @@ public class DownloadController extends BaseController implements NotificationCe
         if (parentDocument == null) {
             return;
         }
-        SilentDownloadNotificationService.onDownloadStarted(parentDocument, parentObject);
+        SilentDownloadNotificationService.onDownloadStarted(currentAccount, parentDocument, parentObject);
         AndroidUtilities.runOnUIThread(() -> {
             if (parentDocument == null) {
                 return;
