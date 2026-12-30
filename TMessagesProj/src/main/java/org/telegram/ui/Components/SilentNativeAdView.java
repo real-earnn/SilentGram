@@ -337,28 +337,24 @@ public class SilentNativeAdView extends FrameLayout {
     // ---- MODE_STRIP: Yandex Adaptive Sticky Banner layout ----
 
     private void buildBannerStrip(Context context) {
-        LinearLayout strip = new LinearLayout(context);
-        strip.setOrientation(LinearLayout.HORIZONTAL);
-        strip.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout strip = new FrameLayout(context);
         LayoutParams stripLp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        stripLp.topMargin = dp(2);
-        stripLp.bottomMargin = dp(2);
+        stripLp.leftMargin = dp(8);
+        stripLp.rightMargin = dp(8);
+        stripLp.topMargin = dp(4);
+        stripLp.bottomMargin = dp(4);
         strip.setLayoutParams(stripLp);
+        strip.setClipToOutline(true);
+        strip.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(14));
+            }
+        });
         cardContainer = strip;
 
         bannerAdView = new BannerAdView(context);
-        strip.addView(bannerAdView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-
-        closeView = new ImageView(context);
-        closeView.setImageResource(R.drawable.msg_cancel);
-        closeView.setScaleType(ImageView.ScaleType.CENTER);
-        closeView.setPadding(dp(6), dp(6), dp(6), dp(6));
-        closeView.setOnClickListener(v -> {
-            if (onCloseListener != null) {
-                onCloseListener.run();
-            }
-        });
-        strip.addView(closeView, LayoutHelper.createLinear(36, 36, Gravity.CENTER_VERTICAL, 2, 0, 4, 0));
+        strip.addView(bannerAdView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
 
         addView(strip);
     }
@@ -376,8 +372,8 @@ public class SilentNativeAdView extends FrameLayout {
             }
             try {
                 int screenWidthDp = Math.round(ctx.getResources().getDisplayMetrics().widthPixels / Math.max(1f, AndroidUtilities.density));
-                // Reserve 44dp on the right for closeView so it never overlaps the Yandex banner.
-                int adWidthDp = Math.max(280, screenWidthDp - 44);
+                // Account for 8dp left + 8dp right floating card margins.
+                int adWidthDp = Math.max(280, screenWidthDp - 16);
                 bannerAdView.setAdSize(BannerAdSize.sticky(ctx, adWidthDp));
                 bannerAdView.setBannerAdEventListener(new BannerAdEventListener() {
                     @Override
@@ -429,7 +425,7 @@ public class SilentNativeAdView extends FrameLayout {
         int muted = Theme.multAlpha(text, 0.6f);
         if (cardContainer != null) {
             if (mode == MODE_STRIP) {
-                cardContainer.setBackgroundColor(bg);
+                cardContainer.setBackground(Theme.createRoundRectDrawable(dp(14), bg));
             } else {
                 cardContainer.setBackground(Theme.createRoundRectDrawable(dp(12), bg));
             }

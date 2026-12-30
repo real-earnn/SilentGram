@@ -149,6 +149,7 @@ public class SilentDebugReport {
         putSection(root, "device", buildDevice());
         putSection(root, "account", buildAccount(account));
         putSection(root, "calls", buildCalls());
+        putSection(root, "proxy", buildProxy());
         putSection(root, "floating", buildFloating());
         putSection(root, "vtt", buildVtt(account));
         putSection(root, "ads", buildAds());
@@ -310,6 +311,17 @@ public class SilentDebugReport {
 
 
     // SilentGram: Yandex Mobile Ads SDK 8.8.1 (Native ads for channels/News + Sticky Banner for bots).
+    private static JSONObject buildProxy() {
+        try {
+            JSONObject proxy = new JSONObject();
+            proxy.put("telegramMode", SilentProxyManager.getConnectionModeSummary());
+            proxy.put("note", "MTProto proxy is for Telegram traffic only; Yandex Ads always load directly via device internet/VPN.");
+            return proxy;
+        } catch (Throwable e) {
+            return sectionError("proxy", e);
+        }
+    }
+
     private static JSONObject buildAds() {
         try {
             JSONObject ads = new JSONObject();
@@ -329,7 +341,6 @@ public class SilentDebugReport {
             ads.put("loadAttempts", manager.getLoadAttempts());
             ads.put("pool", manager.getPoolSize());
             ads.put("bannerStatus", manager.getLastBannerState());
-            ads.put("proxyMode", SilentProxyManager.getConnectionModeSummary());
             String placement = manager.getLastShownPlacement();
             if (placement == null) {
                 ads.put("lastShown", "none yet");

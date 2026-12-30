@@ -131,6 +131,8 @@ public class SilentAdsManager {
         return next;
     }
 
+    private int loadGeneration;
+
     private void resetAndReloadForModeSwitch() {
         synchronized (this) {
             pool.clear();
@@ -138,6 +140,7 @@ public class SilentAdsManager {
             refillScheduled = false;
             lastLoadFailedAtMs = 0;
             lastLoadError = null;
+            loadGeneration++;
             lastLoadState = "reloading (" + getModeLabel() + ")";
         }
         AndroidUtilities.runOnUIThread(() -> {
@@ -147,6 +150,9 @@ public class SilentAdsManager {
                 }
             } catch (Throwable ignored) {
             }
+            // Yandex SDK 8.8.1 cancelLoading() permanently cancels the loader's internal
+            // CoroutineScope, so we MUST discard and recreate NativeAdLoader on next load.
+            nativeAdLoader = null;
             ensureLoadedForNews();
         });
     }
@@ -417,6 +423,7 @@ public class SilentAdsManager {
 
     private void executeEnsureLoaded() {
         final boolean allowPremium;
+        final int gen;
         synchronized (this) {
             allowPremium = refillAllowPremium;
             refillScheduled = false;
@@ -430,16 +437,39 @@ public class SilentAdsManager {
             }
             loadInFlight = true;
             loadAttempts++;
+            gen = ++loadGeneration;
             lastLoadState = "loading";
         }
 
         Context context = ApplicationLoader.applicationContext;
         if (context == null) {
             synchronized (this) {
-                loadInFlight = false;
+                if (loadGeneration == gen) {
+                    loadInFlight = false;
+                }
             }
             return;
         }
+
+        // Watchdog: if Yandex SDK ever drops a callback silently, recover after 15s
+        // instead of leaving loadInFlight stuck forever.
+        AndroidUtilities.runOnUIThread(() -> {
+            boolean timedOut = false;
+            synchronized (SilentAdsManager.this) {
+                if (loadInFlight && loadGeneration == gen) {
+                    loadInFlight = false;
+                    lastLoadAtMs = System.currentTimeMillis();
+                    lastLoadError = "load timeout (15s)";
+                    lastLoadState = "timeout (retrying)";
+                    timedOut = true;
+                }
+            }
+            if (timedOut) {
+                nativeAdLoader = null;
+                FileLog.d("SilentAds: Yandex native load timed out after 15s — resetting loader");
+                ensureLoadedInternal(allowPremium);
+            }
+        }, 15000);
 
         try {
             if (nativeAdLoader == null) {
@@ -454,6 +484,9 @@ public class SilentAdsManager {
                     int poolSize;
                     long now = System.currentTimeMillis();
                     synchronized (SilentAdsManager.this) {
+                        if (loadGeneration != gen) {
+                            return;
+                        }
                         loadInFlight = false;
                         lastLoadAtMs = now;
                         purgeExpiredLocked();
@@ -474,6 +507,9 @@ public class SilentAdsManager {
                 @Override
                 public void onAdFailedToLoad(@NonNull AdRequestError error) {
                     synchronized (SilentAdsManager.this) {
+                        if (loadGeneration != gen) {
+                            return;
+                        }
                         loadInFlight = false;
                         lastLoadAtMs = System.currentTimeMillis();
                         lastLoadFailedAtMs = lastLoadAtMs;
@@ -486,11 +522,14 @@ public class SilentAdsManager {
             });
         } catch (Throwable e) {
             synchronized (this) {
-                loadInFlight = false;
-                lastLoadFailedAtMs = System.currentTimeMillis();
-                lastLoadError = String.valueOf(e.getMessage());
-                lastLoadState = "failed (exception: " + lastLoadError + ")";
+                if (loadGeneration == gen) {
+                    loadInFlight = false;
+                    lastLoadFailedAtMs = System.currentTimeMillis();
+                    lastLoadError = String.valueOf(e.getMessage());
+                    lastLoadState = "failed (exception: " + lastLoadError + ")";
+                }
             }
+            nativeAdLoader = null;
             FileLog.e("SilentAds: Yandex native loadAd threw", e);
         }
     }
