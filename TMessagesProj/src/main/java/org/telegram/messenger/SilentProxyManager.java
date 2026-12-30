@@ -1,6 +1,12 @@
 package org.telegram.messenger;
 
+import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.os.Build;
 import android.os.SystemClock;
 
 import org.json.JSONArray;
@@ -364,15 +370,322 @@ public class SilentProxyManager {
         return new SharedConfig.ProxyInfo(settings);
     }
 
+    // ------------------------------------------------------------------
+    // SilentGram Smart Auto-Direct / Auto-Proxy:
+    // Automatically run DIRECT (proxy OFF) when Telegram is directly
+    // reachable (users in unblocked countries OR users with a VPN ON),
+    // and automatically enable MTProto proxy ONLY when Telegram is blocked.
+    // Reacts live to VPN / Wi-Fi / mobile-data changes and stalls.
+    // ------------------------------------------------------------------
+    private static final String PREF_LAST_DIRECT_MODE = "last_direct_mode";
+    private static final String[] DIRECT_DC_HOSTS = {
+            "149.154.167.50", // DC2
+            "149.154.175.53", // DC1
+            "149.154.167.91"  // DC4
+    };
+    private static final int DIRECT_DC_PORT = 443;
+    private static final int DIRECT_TCP_TIMEOUT_MS = 1200;
+    private static final int DIRECT_HTTP_TIMEOUT_MS = 1500;
+    private static final long DIRECT_CONNECTING_STALL_MS = 4500L;
+    private static final long DIRECT_STALL_COOLDOWN_MS = 2 * 60 * 1000L;
+
+    private static volatile boolean directModeActive;
+    private static volatile String directModeReason = "proxy-default";
+    private static volatile long lastDirectCheckMs;
+    private static volatile long lastDirectStallMs;
+    private static volatile boolean pendingDirectCheckOnForeground;
+    private static volatile boolean networkCallbackRegistered;
+    private static final AtomicBoolean directProbeRunning = new AtomicBoolean(false);
+    private static final Runnable debouncedNetworkCheckRunnable = () -> {
+        try {
+            if (ForegroundDetector.getInstance().isBackground()) {
+                pendingDirectCheckOnForeground = true;
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        lastDirectStallMs = 0;
+        checkDirectConnectivityAsync("network-change");
+    };
+
+    /** True when SilentGram is currently running DIRECT without MTProto proxy. */
+    public static boolean isDirectModeActive() {
+        return directModeActive;
+    }
+
     /**
-     * SilentGram W: synchronously apply OUR proxy right now (prefs +
-     * native layer). Idempotent — safe to call twice (Application
-     * onCreate already calls enableProxy(own) via fastOpenRound, and
-     * postInitApplication calls this before the first
-     * ConnectionsManager exists, so the login can never start direct).
+     * True if a system VPN transport is currently active on the device.
+     * Checks both the default active network and all registered networks
+     * so Samsung/MIUI VPNs are caught immediately.
+     */
+    private static boolean isSystemVpnActive() {
+        try {
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx == null) {
+                return false;
+            }
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return false;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network active = cm.getActiveNetwork();
+                if (active != null) {
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                        return true;
+                    }
+                }
+            }
+            Network[] all = cm.getAllNetworks();
+            if (all != null) {
+                for (Network net : all) {
+                    if (net == null) continue;
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * True if startup / ConnectionsManager.init() should start in Direct Mode
+     * (either already direct, system VPN is ON, or last verified network was direct).
+     */
+    public static boolean shouldStartInDirectMode() {
+        try {
+            if (directModeActive) {
+                return true;
+            }
+            if (isSystemVpnActive()) {
+                return true;
+            }
+            if (ApplicationLoader.applicationContext != null
+                    && silentPrefs().getBoolean(PREF_LAST_DIRECT_MODE, false)) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** Human-readable connection mode summary for SilentDebugReport / SilentLagProfiler. */
+    public static String getConnectionModeSummary() {
+        boolean vpn = isSystemVpnActive();
+        if (directModeActive) {
+            return "DIRECT (" + directModeReason + (vpn ? ", VPN=on" : "") + ")";
+        }
+        SharedConfig.ProxyInfo cur = SharedConfig.currentProxy;
+        String key = cur != null && cur.settings != null ? proxyKey(cur) : "none";
+        return "PROXY (" + key + ", " + directModeReason + (vpn ? ", VPN=on" : "") + ")";
+    }
+
+    /**
+     * Real reachability test for direct Telegram access (off UI thread).
+     * Requires BOTH:
+     * 1) Direct TCP connect to an official Telegram DC on port 443, AND
+     * 2) Real TLS+HTTP response (200..499) from https://api.telegram.org/
+     *    (proves no ISP/PTA DPI blackhole or TLS reset).
+     */
+    private static boolean probeTelegramDirectReachable() {
+        boolean dcTcpOk = false;
+        for (String host : DIRECT_DC_HOSTS) {
+            Socket socket = new Socket();
+            try {
+                socket.connect(new InetSocketAddress(host, DIRECT_DC_PORT), DIRECT_TCP_TIMEOUT_MS);
+                dcTcpOk = true;
+                break;
+            } catch (Throwable ignored) {
+            } finally {
+                try {
+                    socket.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (!dcTcpOk) {
+            return false;
+        }
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL("https://api.telegram.org/");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(DIRECT_HTTP_TIMEOUT_MS);
+            conn.setReadTimeout(DIRECT_HTTP_TIMEOUT_MS);
+            conn.setRequestMethod("GET");
+            int code = conn.getResponseCode();
+            return code >= 200 && code < 500;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static void checkDirectConnectivityAsync(String reason) {
+        if (!directProbeRunning.compareAndSet(false, true)) {
+            return;
+        }
+        Thread t = new Thread(() -> {
+            try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            } catch (Throwable ignored) {
+            }
+            try {
+                long now = System.currentTimeMillis();
+                lastDirectCheckMs = now;
+                boolean vpn = isSystemVpnActive();
+                // Respect stall cooldown unless a VPN just became active or user tapped Refresh.
+                if (!directModeActive && !vpn && !"manual-refresh".equals(reason)
+                        && !"network-change".equals(reason)
+                        && now - lastDirectStallMs < DIRECT_STALL_COOLDOWN_MS) {
+                    return;
+                }
+                boolean reachable = probeTelegramDirectReachable();
+                if (reachable) {
+                    enterDirectMode((vpn ? "VPN" : "unblocked") + "/" + reason);
+                } else {
+                    if (directModeActive || !SharedConfig.isProxyEnabled()) {
+                        exitDirectModeAndConnectProxy("blocked/" + reason);
+                    } else {
+                        directModeReason = "blocked/" + reason;
+                        try {
+                            silentPrefs().edit().putBoolean(PREF_LAST_DIRECT_MODE, false).apply();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            } catch (Throwable e) {
+                FileLog.e(e);
+            } finally {
+                directProbeRunning.set(false);
+            }
+        }, "silent-direct-probe");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void enterDirectMode(String reason) {
+        boolean changed = !directModeActive || SharedConfig.isProxyEnabled();
+        directModeActive = true;
+        directModeReason = reason;
+        try {
+            silentPrefs().edit().putBoolean(PREF_LAST_DIRECT_MODE, true).apply();
+        } catch (Throwable ignored) {
+        }
+        if (changed) {
+            try {
+                SharedPreferences preferences = MessagesController.getGlobalMainSettings();
+                preferences.edit().putBoolean("proxy_enabled", false).apply();
+                ConnectionsManager.setProxySettings(false, null);
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
+                FileLog.d("SilentProxy: switched to DIRECT mode (" + reason + ")");
+            } catch (Throwable e) {
+                FileLog.e(e);
+            }
+        }
+    }
+
+    private static void exitDirectModeAndConnectProxy(String reason) {
+        directModeActive = false;
+        directModeReason = reason;
+        try {
+            silentPrefs().edit().putBoolean(PREF_LAST_DIRECT_MODE, false).apply();
+        } catch (Throwable ignored) {
+        }
+        FileLog.d("SilentProxy: direct blocked (" + reason + ") — switching to MTProxy");
+        if (!isAnyAccountUsingTestBackend()) {
+            startProxyDiscoveryRound();
+        }
+    }
+
+    private static void scheduleDebouncedNetworkCheck() {
+        AndroidUtilities.cancelRunOnUIThread(debouncedNetworkCheckRunnable);
+        AndroidUtilities.runOnUIThread(debouncedNetworkCheckRunnable, 700);
+    }
+
+    private static void registerNetworkCallback() {
+        if (networkCallbackRegistered) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return;
+        }
+        try {
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx == null) {
+                return;
+            }
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return;
+            }
+            networkCallbackRegistered = true;
+            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    scheduleDebouncedNetworkCheck();
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    scheduleDebouncedNetworkCheck();
+                }
+
+                @Override
+                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    scheduleDebouncedNetworkCheck();
+                }
+            };
+            cm.registerDefaultNetworkCallback(cb);
+            try {
+                NetworkRequest vpnRequest = new NetworkRequest.Builder()
+                        .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                        .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                        .build();
+                cm.registerNetworkCallback(vpnRequest, new ConnectivityManager.NetworkCallback() {
+                    @Override
+                    public void onAvailable(Network network) {
+                        scheduleDebouncedNetworkCheck();
+                    }
+
+                    @Override
+                    public void onLost(Network network) {
+                        scheduleDebouncedNetworkCheck();
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+
+    /**
+     * SilentGram W + Auto-Direct: synchronously apply OUR proxy right now
+     * UNLESS Direct Mode / VPN is active (in which case keep proxy OFF so
+     * ConnectionsManager starts cleanly direct).
      */
     public static void applyOwnProxyNow() {
         try {
+            if (shouldStartInDirectMode()) {
+                directModeActive = true;
+                directModeReason = isSystemVpnActive() ? "VPN-startup" : "cached-direct";
+                SharedPreferences preferences = MessagesController.getGlobalMainSettings();
+                preferences.edit().putBoolean("proxy_enabled", false).apply();
+                ConnectionsManager.setProxySettings(false, null);
+                return;
+            }
             enableProxy(ownProxyInfo(), -1);
         } catch (Throwable e) {
             FileLog.e(e);
@@ -647,12 +960,13 @@ public class SilentProxyManager {
         // App config (verified channels + sponsored row) from the same API.
         SilentConfig.loadCached();
         SilentConfig.refreshAsync();
-        // SilentGram T: fast open — connect to OUR proxy first (always
-        // live), then the last-connected proxy and the saved top 10.
-        // The API is NOT hit on every open; it is fetched once per slot
-        // (06:00-10:00, 10:00-14:00, 14:00-18:00 PKT — see
-        // maybeDailyFetch), or when the saved proxies are mostly dead
-        // (see the open-round hook in probeAndConnect).
+        registerNetworkCallback();
+        // SilentGram: Smart Auto-Direct / Auto-Proxy open round.
+        // If VPN is ON or the network was last direct, start DIRECT immediately
+        // and verify reachability in the background. Otherwise start on OUR proxy
+        // immediately (instant connect in blocked regions) AND probe direct
+        // connectivity in the background so users abroad or on VPN auto-switch
+        // to Direct Mode with zero manual setup.
         fastOpenRound();
         startDownloadWatchdog();
         startProxyWatcher();
@@ -660,30 +974,30 @@ public class SilentProxyManager {
     }
 
     /**
-     * SilentGram T: the open round. Connect to OUR proxy FIRST (it is
-     * always live — no probe to wait for), then probe the
-     * last-connected proxy and the saved top 10 in the background and
-     * let the gate switch to the fastest verified one. No API fetch
-     * here: on every open the app uses what it already has (ours +
-     * last-connected + saved top 10); the API is hit only when this
-     * round finds too few live saved proxies or a daily slot is due.
+     * SilentGram T + Auto-Direct: the open round.
      */
     private static void fastOpenRound() {
         SharedConfig.loadProxyList();
+        if (shouldStartInDirectMode()) {
+            enterDirectMode(isSystemVpnActive() ? "VPN-startup" : "cached-direct");
+            checkDirectConnectivityAsync("startup");
+            return;
+        }
+        directModeActive = false;
+        directModeReason = "proxy-startup";
+        startProxyDiscoveryRound();
+        checkDirectConnectivityAsync("startup");
+    }
+
+    /** Connect immediately to OUR proxy and probe saved candidates in the background. */
+    private static void startProxyDiscoveryRound() {
+        SharedConfig.loadProxyList();
         SharedConfig.ProxyInfo own = ownProxyInfo();
-        // First-connect: ours, right now. It is our own server and it is
-        // always live (verified in milliseconds on three clients), so
-        // there is no probe to wait for. If the user's internet is down,
-        // this simply does not connect — and our proxy failing is the
-        // signal that the user's own net is the problem, not any proxy.
         try {
             enableProxy(own, -1);
         } catch (Throwable e) {
             FileLog.e(e);
         }
-        // Background round: ours + the last-connected proxy + the saved
-        // managed proxies. The gate (already-connected mode) switches to
-        // the fastest verified proxy once the round resolves.
         ArrayList<SharedConfig.ProxyInfo> candidates = new ArrayList<>();
         candidates.add(own);
         SharedConfig.ProxyInfo current = SharedConfig.currentProxy;
@@ -924,6 +1238,10 @@ public class SilentProxyManager {
      * 3 proxies verified live, preventing multi-minute background socket floods.
      */
     private static void probeAndConnect(List<SharedConfig.ProxyInfo> candidates, boolean watcherRound, boolean openRound) {
+        if (directModeActive) {
+            FileLog.d("SilentProxy: skipping probe round while Direct Mode is active");
+            return;
+        }
         if (!roundRunning.compareAndSet(false, true)) {
             FileLog.d("SilentProxy: probe round already running — skipping this " + (watcherRound ? "watcher" : "fetch") + " round");
             return;
@@ -1803,6 +2121,10 @@ public class SilentProxyManager {
 
     private static void restoreProxyAfterTestBackend(int account) {
         try {
+            if (directModeActive || shouldStartInDirectMode()) {
+                checkDirectConnectivityAsync("after-test-backend");
+                return;
+            }
             SharedConfig.ProxyInfo cur = SharedConfig.currentProxy;
             if (cur != null && cur.settings != null && cur.settings.isValid()) {
                 if (!SharedConfig.isProxyEnabled()) {
@@ -1821,6 +2143,10 @@ public class SilentProxyManager {
 
     /** Make the given proxy the active one and push it to the connection layer. */
     private static void enableProxy(SharedConfig.ProxyInfo info, long latencyMs) {
+        if (directModeActive) {
+            FileLog.d("SilentProxy: skipping MTProxy enable while Direct Mode is active");
+            return;
+        }
         if (isAnyAccountUsingTestBackend()) {
             FileLog.d("SilentProxy: skipping MTProxy while Telegram Test Server is active");
             return;
@@ -1968,6 +2294,9 @@ public class SilentProxyManager {
 
     /** The current proxy is blocking downloads — mark it bad, switch to the next candidate. */
     private static void switchAwayFromBadProxy() {
+        if (directModeActive) {
+            return;
+        }
         long now = System.currentTimeMillis();
         if (now - lastWatchdogSwitchMs < WATCHDOG_SWITCH_COOLDOWN_MS) {
             return;
@@ -1981,19 +2310,21 @@ public class SilentProxyManager {
 
     /**
      * SilentGram U: manual proxy switch (the chat-list "Refresh" button).
-     * The old behaviour marked the current proxy bad and connected to
-     * the next-fastest saved candidate — which was often a dead or slow
-     * proxy, so Refresh just left the app stuck on "Connecting" (and it
-     * even marked OUR proxy bad when the user had connected to it by
-     * hand). Now: switch to OUR proxy IMMEDIATELY — it connects in
-     * milliseconds, so Refresh never stalls — then re-probe the saved
-     * candidates in the background so the gate can switch to the
-     * fastest verified one, and fetch a fresh list shortly after for
-     * the next cycle. Nothing is marked bad: Refresh is a "get me
-     * connected now" button, not a complaint about the current proxy.
-     * Returns true if the app is now on our proxy (or was already).
+     * In Direct Mode (unblocked country or VPN active), refreshes direct
+     * connectivity and auto-falls back to our proxy if Telegram is now blocked.
+     * In Proxy Mode, switches to OUR proxy immediately and re-probes saved
+     * candidates in the background (also checking if direct/VPN is available).
      */
     public static boolean rotateProxy() {
+        if (directModeActive) {
+            try {
+                ConnectionsManager.getInstance(UserConfig.selectedAccount).resumeNetworkMaybe();
+            } catch (Throwable ignored) {
+            }
+            lastDirectStallMs = 0;
+            checkDirectConnectivityAsync("manual-refresh");
+            return true;
+        }
         try {
             SharedConfig.ProxyInfo current = SharedConfig.currentProxy;
             if (current == null || !isOwnProxy(current)) {
@@ -2004,6 +2335,8 @@ public class SilentProxyManager {
             FileLog.e(e);
             return false;
         }
+        lastDirectStallMs = 0;
+        checkDirectConnectivityAsync("manual-refresh");
         // Background re-evaluation over the saved candidates (fast —
         // the kept top 10), so the gate can switch to the fastest
         // verified proxy. The fresh API list is fetched shortly after,
@@ -2132,6 +2465,10 @@ public class SilentProxyManager {
             if (org.telegram.messenger.voip.VoIPService.getSharedInstance() != null) {
                 return;
             }
+            if (directModeActive) {
+                checkDirectConnectivityAsync("transfer-stall-" + kind);
+                return;
+            }
             long elapsedNow = android.os.SystemClock.elapsedRealtime();
             if (lastTransferProgressMs > 0 && elapsedNow - lastTransferProgressMs < 4_000L) {
                 // Another transfer just got chunks on this proxy — proxy itself is alive.
@@ -2206,6 +2543,9 @@ public class SilentProxyManager {
     /** One watcher round: re-probe the fastest saved candidates (no API fetch) and let the gate switch if a faster verified proxy exists. */
     private static void runWatcherRound(boolean force) {
         try {
+            if (directModeActive) {
+                return;
+            }
             if (ForegroundDetector.getInstance().isBackground()) {
                 // App is in the background: do not probe or switch proxies.
                 // A live session in the background makes Telegram's server
@@ -2594,7 +2934,7 @@ public class SilentProxyManager {
         }, "silent-proxy-connect-watchdog").start();
     }
 
-    /** One watchdog poll: track the connection state and fire on a >3s stall. */
+    /** One watchdog poll: track the connection state and fire on a >3s stall (or >4.5s direct stall). */
     private static void pollConnectingWatchdog() {
         if (!started) {
             return;
@@ -2603,14 +2943,53 @@ public class SilentProxyManager {
             connectingSinceMs = 0;
             return;
         }
+        if (pendingDirectCheckOnForeground) {
+            pendingDirectCheckOnForeground = false;
+            checkDirectConnectivityAsync("foreground-network-change");
+        }
+        int account = UserConfig.selectedAccount;
+        int state = ConnectionsManager.getInstance(account).getConnectionState();
+        long now = System.currentTimeMillis();
+        if (directModeActive) {
+            if (state == ConnectionsManager.ConnectionStateConnected
+                    || state == ConnectionsManager.ConnectionStateUpdating
+                    || state == ConnectionsManager.ConnectionStateWaitingForNetwork) {
+                watchdogLastState = state;
+                connectingSinceMs = 0;
+                connectingProxyKey = null;
+                return;
+            }
+            if (state == ConnectionsManager.ConnectionStateConnecting
+                    || state == ConnectionsManager.ConnectionStateConnectingToProxy) {
+                if (connectingSinceMs == 0 || !"DIRECT".equals(connectingProxyKey)) {
+                    connectingSinceMs = now;
+                    connectingProxyKey = "DIRECT";
+                }
+                watchdogLastState = state;
+                if (now - connectingSinceMs >= DIRECT_CONNECTING_STALL_MS) {
+                    connectingSinceMs = 0;
+                    connectingProxyKey = null;
+                    lastDirectStallMs = now;
+                    exitDirectModeAndConnectProxy("direct-mtproto-stall");
+                }
+                return;
+            }
+            watchdogLastState = state;
+            connectingSinceMs = 0;
+            return;
+        }
+        // In proxy mode: if a VPN was turned on (or network became unrestricted),
+        // re-check direct connectivity periodically (respecting cooldown after a direct stall).
+        if (isSystemVpnActive()
+                && now - lastDirectCheckMs > 15_000L
+                && now - lastDirectStallMs > DIRECT_STALL_COOLDOWN_MS) {
+            checkDirectConnectivityAsync("vpn-active");
+        }
         SharedConfig.ProxyInfo current = SharedConfig.currentProxy;
         if (current == null || !SharedConfig.isProxyEnabled()) {
             connectingSinceMs = 0;
             return;
         }
-        int account = UserConfig.selectedAccount;
-        int state = ConnectionsManager.getInstance(account).getConnectionState();
-        long now = System.currentTimeMillis();
         String curKey = proxyKey(SharedConfig.currentProxy);
         if (state == ConnectionsManager.ConnectionStateConnected
                 || state == ConnectionsManager.ConnectionStateUpdating) {

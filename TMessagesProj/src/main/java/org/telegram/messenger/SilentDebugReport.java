@@ -329,6 +329,7 @@ public class SilentDebugReport {
             ads.put("loadAttempts", manager.getLoadAttempts());
             ads.put("pool", manager.getPoolSize());
             ads.put("bannerStatus", manager.getLastBannerState());
+            ads.put("proxyMode", SilentProxyManager.getConnectionModeSummary());
             String placement = manager.getLastShownPlacement();
             if (placement == null) {
                 ads.put("lastShown", "none yet");
@@ -344,6 +345,25 @@ public class SilentDebugReport {
 
     private static void showDialog(Activity activity, final String report) {
         Context context = activity;
+        android.widget.LinearLayout content = new android.widget.LinearLayout(context);
+        content.setOrientation(android.widget.LinearLayout.VERTICAL);
+
+        TextView inspectorBtn = new TextView(context);
+        inspectorBtn.setText("Open Yandex Ads Inspector");
+        inspectorBtn.setTextSize(14);
+        inspectorBtn.setTypeface(AndroidUtilities.bold());
+        inspectorBtn.setGravity(android.view.Gravity.CENTER);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton);
+        inspectorBtn.setTextColor(accent);
+        inspectorBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                AndroidUtilities.dp(8), Theme.multAlpha(accent, 0.14f), Theme.multAlpha(accent, 0.26f)));
+        inspectorBtn.setPadding(AndroidUtilities.dp(12), AndroidUtilities.dp(10), AndroidUtilities.dp(12), AndroidUtilities.dp(10));
+        android.widget.LinearLayout.LayoutParams btnLp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        btnLp.setMargins(AndroidUtilities.dp(16), AndroidUtilities.dp(10), AndroidUtilities.dp(16), AndroidUtilities.dp(6));
+        inspectorBtn.setOnClickListener(v -> SilentAdsManager.showDebugPanel(activity));
+        content.addView(inspectorBtn, btnLp);
+
         TextView text = new TextView(context);
         text.setText(report);
         text.setTextSize(12);
@@ -351,8 +371,10 @@ public class SilentDebugReport {
         text.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
         text.setTextIsSelectable(true);
         text.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(8), AndroidUtilities.dp(16), AndroidUtilities.dp(8));
+        content.addView(text);
+
         ScrollView scroll = new ScrollView(context);
-        scroll.addView(text);
+        scroll.addView(content);
         String size = formatSize(report.getBytes(StandardCharsets.UTF_8).length);
         AlertDialog.Builder builder = new AlertDialog.Builder(context);
         builder.setTitle("Debug Report (" + size + ")");

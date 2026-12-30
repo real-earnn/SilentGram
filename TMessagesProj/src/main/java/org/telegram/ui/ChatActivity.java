@@ -31981,12 +31981,14 @@ public class ChatActivity extends BaseFragment implements
         boolean chatWithAdminChannel = preferences.getBoolean("dialog_bar_chat_with_channel" + did, false);
         int chatWithAdminDate = preferences.getInt("dialog_bar_chat_with_date" + did, 0);
         boolean showAddMembersToGroup = preferences.getBoolean("dialog_bar_invite" + did, false);
-        final boolean suspiciousPeer = currentUser != null && getMessagesController().isSuspiciousPeer(did);
-        if (titleEmojiStatusHidden != suspiciousPeer) {
-            titleEmojiStatusHidden = suspiciousPeer;
+        // SilentGram: always display the user's actual custom emoji status in the chat
+        // header (matching the chat list) instead of downgrading non-contacts to a plain star.
+        final boolean suspiciousPeer = false;
+        if (titleEmojiStatusHidden) {
+            titleEmojiStatusHidden = false;
             updateTitle(animated);
         }
-        TLRPC.EmojiStatus showEmojiStatusReport = currentUser != null && (showReport || showBlock) && !suspiciousPeer ? DialogObject.filterEmojiStatus(currentUser.emoji_status) : null;
+        TLRPC.EmojiStatus showEmojiStatusReport = currentUser != null && (showReport || showBlock) ? DialogObject.filterEmojiStatus(currentUser.emoji_status) : null;
         TL_bots.BotVerification showBotVerificationReport = (show && (showReport || showBlock) || shownBotVerification || preferences.getBoolean("dialog_bar_botver" + did, true)) ? (userInfo != null && !UserObject.isUserSelf(currentUser) && userInfo.bot_verification != null ? userInfo.bot_verification : chatInfo != null && chatInfo.bot_verification != null ? chatInfo.bot_verification : null) : null;
         long showCost = 0;
         if (ChatObject.isMonoForum(currentChat) && ChatObject.canManageMonoForum(currentAccount, currentChat)) {

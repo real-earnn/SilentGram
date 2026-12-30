@@ -1420,38 +1420,40 @@ public class EmojiView extends FrameLayout implements
                 }
                 if (!MessageObject.isFreeEmoji(document) && !UserConfig.getInstance(currentAccount).isPremium() && !(delegate != null && delegate.isUserSelf()) && !allowEmojisForNonPremium && !isGroupEmojis) {
                     showBottomTab(false, true);
-                    BulletinFactory factory = fragment != null ? BulletinFactory.of(fragment) : BulletinFactory.of(bulletinContainer, resourcesProvider);
-                    if (premiumBulletin || fragment == null) {
-                        factory.createEmojiBulletin(
-                                document,
-                                AndroidUtilities.replaceTags(getString(R.string.UnlockPremiumEmojiHint)),
-                                getString(R.string.PremiumMore),
-                                EmojiView.this::openPremiumAnimatedEmojiFeature
-                        ).show();
-                    } else {
-                        factory.createSimpleBulletin(
-                                R.raw.saved_messages,
-                                AndroidUtilities.replaceTags(getString(R.string.UnlockPremiumEmojiHint2)),
-                                getString(R.string.Open),
-                                () -> {
-                                    Bundle args = new Bundle();
-                                    args.putLong("user_id", UserConfig.getInstance(currentAccount).getClientUserId());
-                                    fragment.presentFragment(new ChatActivity(args) {
-                                        @Override
-                                        public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
-                                            super.onTransitionAnimationEnd(isOpen, backward);
-                                            if (isOpen && chatActivityEnterView != null) {
-                                                chatActivityEnterView.showEmojiView();
-                                                chatActivityEnterView.postDelayed(() -> {
-                                                    if (chatActivityEnterView.getEmojiView() != null) {
-                                                        chatActivityEnterView.getEmojiView().scrollEmojisToAnimated();
-                                                    }
-                                                }, 100);
+                    BulletinFactory factory = fragment != null ? BulletinFactory.of(fragment) : (bulletinContainer != null ? BulletinFactory.of(bulletinContainer, resourcesProvider) : null);
+                    if (factory != null) {
+                        if (premiumBulletin || fragment == null) {
+                            factory.createEmojiBulletin(
+                                    document,
+                                    AndroidUtilities.replaceTags(getString(R.string.UnlockPremiumEmojiHint)),
+                                    getString(R.string.PremiumMore),
+                                    EmojiView.this::openPremiumAnimatedEmojiFeature
+                            ).show();
+                        } else {
+                            factory.createSimpleBulletin(
+                                    R.raw.saved_messages,
+                                    AndroidUtilities.replaceTags(getString(R.string.UnlockPremiumEmojiHint2)),
+                                    getString(R.string.Open),
+                                    () -> {
+                                        Bundle args = new Bundle();
+                                        args.putLong("user_id", UserConfig.getInstance(currentAccount).getClientUserId());
+                                        fragment.presentFragment(new ChatActivity(args) {
+                                            @Override
+                                            public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+                                                super.onTransitionAnimationEnd(isOpen, backward);
+                                                if (isOpen && chatActivityEnterView != null) {
+                                                    chatActivityEnterView.showEmojiView();
+                                                    chatActivityEnterView.postDelayed(() -> {
+                                                        if (chatActivityEnterView.getEmojiView() != null) {
+                                                            chatActivityEnterView.getEmojiView().scrollEmojisToAnimated();
+                                                        }
+                                                    }, 100);
+                                                }
                                             }
-                                        }
-                                    });
-                                }
-                        ).show();
+                                        });
+                                    }
+                            ).show();
+                        }
                     }
                     premiumBulletin = !premiumBulletin;
                     return;
@@ -1459,13 +1461,18 @@ public class EmojiView extends FrameLayout implements
                 shownBottomTabAfterClick = SystemClock.elapsedRealtime();
                 showBottomTab(true, true);
                 addEmojiToRecent("animated_" + documentId);
-                delegate.onCustomEmojiSelected(documentId, document, emoticon, imageViewEmoji.isRecent);
+                if (delegate != null) {
+                    delegate.onCustomEmojiSelected(documentId, document, emoticon, imageViewEmoji.isRecent);
+                }
             }
             return;
         }
         shownBottomTabAfterClick = SystemClock.elapsedRealtime();
         showBottomTab(true, true);
-        String code = override != null ? override : (String) imageViewEmoji.getTag();
+        String code = override != null ? override : (imageViewEmoji.getTag() instanceof String ? (String) imageViewEmoji.getTag() : null);
+        if (code == null || code.isEmpty()) {
+            return;
+        }
         SpannableStringBuilder builder = new SpannableStringBuilder();
         builder.append(code);
         if (override == null) {
@@ -2660,13 +2667,15 @@ public class EmojiView extends FrameLayout implements
             // below (36dp), exactly like stickersGridView.
             favoritesGridView.setPadding(0, AndroidUtilities.dp(36), 0, AndroidUtilities.dp(44));
             favoritesGridView.setClipToPadding(false);
-            favoritesGridView.setOnScrollListener(new TypedScrollListener(Type.STICKERS));
             // SilentGram (I2): keep the pack strip in sync with the grid —
             // scrolling to a pack highlights its strip icon, same as
             // updateStickerTabsPosition() does for the Stickers tab.
+            // Do NOT attach TypedScrollListener(Type.STICKERS) here because
+            // it mutates stickersTab / stickersSearchField which belong to another tab.
             favoritesGridView.addOnScrollListener(new RecyclerView.OnScrollListener() {
                 @Override
                 public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                    checkBottomTabScroll(dy);
                     if (favoritesTabStrip == null || favoritePacksAdapter == null || favoritesLayoutManager == null) {
                         return;
                     }
@@ -2709,20 +2718,37 @@ public class EmojiView extends FrameLayout implements
                     // Custom emoji: same premium gate as the Emoji tab.
                     if (!MessageObject.isFreeEmoji(item.document) && !UserConfig.getInstance(currentAccount).isPremium() && !(delegate != null && delegate.isUserSelf()) && !allowEmojisForNonPremium) {
                         showBottomTab(false, true);
-                        BulletinFactory factory = fragment != null ? BulletinFactory.of(fragment) : BulletinFactory.of(bulletinContainer, resourcesProvider);
-                        factory.createEmojiBulletin(item.document, AndroidUtilities.replaceTags(getString(R.string.UnlockPremiumEmojiHint)), getString(R.string.PremiumMore), EmojiView.this::openPremiumAnimatedEmojiFeature).show();
+                        BulletinFactory factory = fragment != null ? BulletinFactory.of(fragment) : (bulletinContainer != null ? BulletinFactory.of(bulletinContainer, resourcesProvider) : null);
+                        if (factory != null) {
+                            factory.createEmojiBulletin(item.document, AndroidUtilities.replaceTags(getString(R.string.UnlockPremiumEmojiHint)), getString(R.string.PremiumMore), EmojiView.this::openPremiumAnimatedEmojiFeature).show();
+                        }
                         return;
                     }
                     showBottomTab(true, true);
                     addEmojiToRecent("animated_" + item.document.id);
                     if (delegate != null) {
-                        delegate.onCustomEmojiSelected(item.document.id, item.document, item.emoticon, false);
+                        delegate.onCustomEmojiSelected(item.document.id, item.document, item.emoticon != null ? item.emoticon : "", false);
                     }
                     return;
                 }
-                // Sticker pack item: exactly the Stickers tab path.
-                if (stickersOnItemClickListener != null) {
-                    stickersOnItemClickListener.onItemClick(view, position);
+                // Sticker pack item: handle directly without invoking stickersOnItemClickListener
+                // on a foreign RecyclerView/adapter position.
+                StickerEmojiCell cell = (StickerEmojiCell) view;
+                TLRPC.Document stickerDoc = cell.getSticker() != null ? cell.getSticker() : item.document;
+                if (stickerDoc == null) {
+                    return;
+                }
+                if (MessageObject.isPremiumSticker(stickerDoc) && !AccountInstance.getInstance(currentAccount).getUserConfig().isPremium()) {
+                    ContentPreviewViewer.getInstance().showMenuFor(cell);
+                    return;
+                }
+                ContentPreviewViewer.getInstance().reset();
+                if (cell.isDisabled()) {
+                    return;
+                }
+                cell.disable();
+                if (delegate != null) {
+                    delegate.onStickerSelected(cell, stickerDoc, null, cell.getParentObject(), cell.getSendAnimationData(), true, 0, 0);
                 }
             };
             favoritesGridView.setOnItemClickListener(favoritesOnItemClickListener);
@@ -2739,14 +2765,13 @@ public class EmojiView extends FrameLayout implements
             favoritesTabStrip.setType(ScrollSlidingTabStrip.Type.TAB);
             favoritesTabStrip.setIndicatorColor(getThemedColor(Theme.key_chat_emojiPanelStickerPackSelectorLine));
             favoritesTabStrip.setUnderlineColor(getThemedColor(Theme.key_chat_emojiPanelShadowLine));
-            // SilentGram Batch U: the strip must be OPAQUE — with a
-            // transparent background the emojis underneath showed through
-            // while scrolling up. Mirrors the Stickers tab.
-            if (shouldDrawBackground) {
-                favoritesTabStrip.setBackgroundColor(getThemedColor(Theme.key_chat_emojiPanelBackground));
-            } else {
-                favoritesTabStrip.setBackground(null);
-            }
+            // SilentGram: always use an OPAQUE theme background (never transparent,
+            // even in glassDesign / when shouldDrawBackground is false) so scrolled
+            // emojis underneath never bleed through the Favorites pack strip.
+            int opaqueStripBg = ColorUtils.setAlphaComponent(getThemedColor(Theme.key_chat_emojiPanelBackground), 255);
+            favoritesTabStrip.setBackgroundColor(opaqueStripBg);
+            favoritesTabStrip.setPadding(0, 0, AndroidUtilities.dp(44), 0);
+            favoritesTabStrip.setClipToPadding(false);
             favoritesTabStrip.setDelegate(page -> {
                 if (favoritePacksAdapter == null) {
                     return;
@@ -2759,17 +2784,17 @@ public class EmojiView extends FrameLayout implements
             favoritesContainer.addView(favoritesTabStrip, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 36, Gravity.LEFT | Gravity.TOP));
             // SilentGram (H20b): "+" at the right end of the Favorites
             // strip — add a pack by pasting its link, without needing the
-            // long-press. SilentGram Batch U: it sits INSIDE the 36dp
-            // strip row (0 top margin, no pill background), not floating
-            // on top of the switch area and spilling into the grid.
+            // long-press. Solid opaque background matches the strip so pack
+            // icons never bleed through behind the "+" button.
             addFavoritePackButton = new ImageView(context);
             addFavoritePackButton.setImageResource(R.drawable.msg_add);
             addFavoritePackButton.setColorFilter(new PorterDuffColorFilter(getThemedColor(Theme.key_chat_emojiPanelIcon), PorterDuff.Mode.MULTIPLY));
+            addFavoritePackButton.setBackgroundColor(opaqueStripBg);
             addFavoritePackButton.setScaleType(ImageView.ScaleType.CENTER);
             addFavoritePackButton.setContentDescription(getString(R.string.SilentAddPackToFavorites));
             addFavoritePackButton.setOnClickListener(v -> showAddPackByLinkDialog());
             ScaleStateListAnimator.apply(addFavoritePackButton);
-            favoritesContainer.addView(addFavoritePackButton, LayoutHelper.createFrame(36, 36, Gravity.TOP | Gravity.END, 0, 0, 8, 0));
+            favoritesContainer.addView(addFavoritePackButton, LayoutHelper.createFrame(44, 36, Gravity.TOP | Gravity.END, 0, 0, 0, 0));
             Tab favoritesTab = new Tab();
             favoritesTab.type = TAB_FAVORITES;
             favoritesTab.view = favoritesContainer;
@@ -2942,12 +2967,13 @@ public class EmojiView extends FrameLayout implements
                 @Override
                 public void onPageSelected(int position) {
                     saveNewPage();
-                    if (position >= 0 && position < currentTabs.size() && currentTabs.get(position).type == TAB_FAVORITES) {
+                    boolean isFavoritesTab = position >= 0 && position < currentTabs.size() && currentTabs.get(position).type == TAB_FAVORITES;
+                    if (isFavoritesTab) {
                         reloadFavoritePacks();
                     }
-                    showBackspaceButton(position == 0, true);
+                    showBackspaceButton(position == 0 || isFavoritesTab, true);
                     showStickerSettingsButton(position == 2 && (shouldDrawBackground || shouldDrawStickerSettings), true);
-                    if (delegate.isSearchOpened()) {
+                    if (delegate != null && delegate.isSearchOpened()) {
                         if (position == 0) {
                             if (emojiSearchField != null) {
                                 emojiSearchField.searchEditText.requestFocus();
@@ -6753,6 +6779,19 @@ public class EmojiView extends FrameLayout implements
         if (stickersGridView != null) {
             stickersGridView.setGlowColor(getThemedColor(Theme.key_chat_emojiPanelBackground));
         }
+        if (favoritesGridView != null) {
+            favoritesGridView.setGlowColor(getThemedColor(Theme.key_chat_emojiPanelBackground));
+        }
+        if (favoritesTabStrip != null) {
+            int opaqueStripBg = ColorUtils.setAlphaComponent(getThemedColor(Theme.key_chat_emojiPanelBackground), 255);
+            favoritesTabStrip.setIndicatorColor(getThemedColor(Theme.key_chat_emojiPanelStickerPackSelectorLine));
+            favoritesTabStrip.setUnderlineColor(getThemedColor(Theme.key_chat_emojiPanelShadowLine));
+            favoritesTabStrip.setBackgroundColor(opaqueStripBg);
+            if (addFavoritePackButton != null) {
+                addFavoritePackButton.setBackgroundColor(opaqueStripBg);
+                addFavoritePackButton.setColorFilter(new PorterDuffColorFilter(getThemedColor(Theme.key_chat_emojiPanelIcon), PorterDuff.Mode.MULTIPLY));
+            }
+        }
         if (stickersTab != null) {
             stickersTab.setIndicatorColor(getThemedColor(Theme.key_chat_emojiPanelStickerPackSelectorLine));
             stickersTab.setUnderlineColor(getThemedColor(Theme.key_chat_emojiPanelShadowLine));
@@ -6996,12 +7035,21 @@ public class EmojiView extends FrameLayout implements
                 gifSearchField.categoriesListView.selectCategory(gifSearchField.recent);
             }
         } else if (currentPage == 3) {
-            showBackspaceButton(false, false);
-            showStickerSettingsButton(false, false);
-            if (pager.getCurrentItem() != 3) {
-                pager.setCurrentItem(3, false);
+            if (currentTabs.size() > 3) {
+                showBackspaceButton(true, false);
+                showStickerSettingsButton(false, false);
+                if (pager.getCurrentItem() != 3) {
+                    pager.setCurrentItem(3, false);
+                }
+                reloadFavoritePacks();
+            } else {
+                currentPage = 0;
+                showBackspaceButton(true, false);
+                showStickerSettingsButton(false, false);
+                if (pager.getCurrentItem() != 0) {
+                    pager.setCurrentItem(0, false);
+                }
             }
-            reloadFavoritePacks();
         }
         showBottomTab(true, true);
     }
@@ -8446,7 +8494,8 @@ public class EmojiView extends FrameLayout implements
 
             MediaDataController mediaDataController = MediaDataController.getInstance(currentAccount);
             if (updateEmojipacks || frozenEmojiPacks == null) {
-                frozenEmojiPacks = new ArrayList<>(mediaDataController.getStickerSets(MediaDataController.TYPE_EMOJIPACKS));
+                ArrayList<TLRPC.TL_messages_stickerSet> emojiSets = mediaDataController.getStickerSets(MediaDataController.TYPE_EMOJIPACKS);
+                frozenEmojiPacks = emojiSets != null ? new ArrayList<>(emojiSets) : new ArrayList<>();
                 // SilentGram: newest imported emoji packs first (the last-added
                 // pack's premium shows on the first page). Sorted before the
                 // favorites sort below, which is stable, so favorites stay

@@ -13,14 +13,13 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * When Ghost Mode is ON, SilentGram blocks read-receipt RPCs so the other party
  * never sees double ticks. Because Telegram's server still keeps the old unread
- * count (e.g., 1,000 messages in a group), overnight syncs (`completeDialogsReset`,
- * `processLoadedDialogs`, `processDialogsUpdate`) used to restore all 1,000 as unread.
+ * count and mention count, overnight syncs (`completeDialogsReset`,
+ * `processLoadedDialogs`, `processDialogsUpdate`) used to restore old unreads
+ * and `@` mentions.
  *
- * This store persists (maxReadId, absorbedUnreadCount) atomically per (account, dialogId):
- *  - Atomic immediate SharedPreferences apply() on each read (survives instant app swipe-kill).
- *  - Applied across ALL dialog load/reset/update paths BEFORE cache4.db & UI updates.
- *  - When new messages arrive later (e.g. 3 new messages while server reports 1,003),
- *    subtracts the already-read absorbed count so the badge shows 3 instead of 1,003.
+ * This store persists (maxReadId, absorbedUnread, absorbedMentions) atomically
+ * per (account, dialogId) so both regular unreads AND `@` mention badges stay
+ * cleared locally until genuinely new messages/mentions arrive.
  */
 public class SilentGhostReadStore {
 
@@ -29,10 +28,16 @@ public class SilentGhostReadStore {
     private static final class Entry {
         final int maxReadId;
         final int absorbedUnread;
+        final int absorbedMentions;
 
-        Entry(int maxReadId, int absorbedUnread) {
+        Entry(int maxReadId, int absorbedUnread, int absorbedMentions) {
             this.maxReadId = maxReadId;
             this.absorbedUnread = Math.max(0, absorbedUnread);
+            this.absorbedMentions = Math.max(0, absorbedMentions);
+        }
+
+        String serialize() {
+            return maxReadId + ":" + absorbedUnread + ":" + absorbedMentions;
         }
     }
 
@@ -77,23 +82,17 @@ public class SilentGhostReadStore {
                         if (v instanceof Integer) {
                             int id = (Integer) v;
                             if (id > 0) {
-                                localReadMax.put(e.getKey(), new Entry(id, 0));
+                                localReadMax.put(e.getKey(), new Entry(id, 0, 0));
                             }
                         } else if (v instanceof String) {
                             String s = (String) v;
-                            int sep = s.indexOf(':');
+                            String[] parts = s.split(":");
                             try {
-                                if (sep > 0) {
-                                    int id = Integer.parseInt(s.substring(0, sep));
-                                    int absorbed = Integer.parseInt(s.substring(sep + 1));
-                                    if (id > 0) {
-                                        localReadMax.put(e.getKey(), new Entry(id, absorbed));
-                                    }
-                                } else {
-                                    int id = Integer.parseInt(s);
-                                    if (id > 0) {
-                                        localReadMax.put(e.getKey(), new Entry(id, 0));
-                                    }
+                                int id = parts.length >= 1 ? Integer.parseInt(parts[0]) : 0;
+                                int absorbed = parts.length >= 2 ? Integer.parseInt(parts[1]) : 0;
+                                int mentions = parts.length >= 3 ? Integer.parseInt(parts[2]) : 0;
+                                if (id > 0) {
+                                    localReadMax.put(e.getKey(), new Entry(id, absorbed, mentions));
                                 }
                             } catch (Throwable ignored) {
                             }
@@ -107,14 +106,20 @@ public class SilentGhostReadStore {
 
     /** Record that the user locally read dialogId up to maxPositiveId while in Ghost Mode. */
     public static void recordLocalRead(int account, long dialogId, int maxPositiveId) {
-        recordLocalRead(account, dialogId, maxPositiveId, 0, 0);
+        recordLocalRead(account, dialogId, maxPositiveId, 0, 0, 0);
+    }
+
+    /** Legacy 5-arg overload kept for callers without mention count. */
+    public static void recordLocalRead(int account, long dialogId, int maxPositiveId, int currentUnreadCount, int dialogTopMessage) {
+        recordLocalRead(account, dialogId, maxPositiveId, currentUnreadCount, dialogTopMessage, 0);
     }
 
     /**
      * Record local Ghost-Mode read with dialog metadata so MAX_VALUE clamps cleanly to
-     * topMessage and the absorbed server unread count is tracked accurately across overnight syncs.
+     * topMessage and both absorbed unread count and absorbed mention count stay cleared
+     * across overnight server syncs.
      */
-    public static void recordLocalRead(int account, long dialogId, int maxPositiveId, int currentUnreadCount, int dialogTopMessage) {
+    public static void recordLocalRead(int account, long dialogId, int maxPositiveId, int currentUnreadCount, int dialogTopMessage, int currentMentionsCount) {
         int effectiveMax = maxPositiveId;
         if (effectiveMax == Integer.MAX_VALUE) {
             effectiveMax = dialogTopMessage;
@@ -127,17 +132,42 @@ public class SilentGhostReadStore {
         Entry prev = localReadMax.get(key);
         int nextMax = prev != null ? Math.max(prev.maxReadId, effectiveMax) : effectiveMax;
         int nextAbsorbed = prev != null ? prev.absorbedUnread : 0;
+        int nextMentions = prev != null ? prev.absorbedMentions : 0;
         if (currentUnreadCount > 0 && (prev == null || effectiveMax > prev.maxReadId)) {
             nextAbsorbed += currentUnreadCount;
         }
-        if (prev != null && prev.maxReadId == nextMax && prev.absorbedUnread == nextAbsorbed) {
+        if (currentMentionsCount > 0 && (prev == null || effectiveMax >= prev.maxReadId)) {
+            nextMentions += currentMentionsCount;
+        }
+        if (prev != null && prev.maxReadId == nextMax && prev.absorbedUnread == nextAbsorbed && prev.absorbedMentions == nextMentions) {
             return;
         }
-        localReadMax.put(key, new Entry(nextMax, nextAbsorbed));
+        Entry next = new Entry(nextMax, nextAbsorbed, nextMentions);
+        localReadMax.put(key, next);
+        persist(key, next);
+    }
+
+    /** Record that a single mention message was locally read while Ghost Mode is active. */
+    public static void recordLocalMentionRead(int account, long dialogId, int messageId) {
+        if (dialogId == 0) {
+            return;
+        }
+        ensureLoaded();
+        String key = makeKey(account, dialogId);
+        Entry prev = localReadMax.get(key);
+        int nextMax = prev != null ? Math.max(prev.maxReadId, Math.max(0, messageId)) : Math.max(1, messageId);
+        int nextAbsorbed = prev != null ? prev.absorbedUnread : 0;
+        int nextMentions = (prev != null ? prev.absorbedMentions : 0) + 1;
+        Entry next = new Entry(nextMax, nextAbsorbed, nextMentions);
+        localReadMax.put(key, next);
+        persist(key, next);
+    }
+
+    private static void persist(String key, Entry entry) {
         try {
             SharedPreferences p = prefs();
             if (p != null) {
-                p.edit().putString(key, nextMax + ":" + nextAbsorbed).apply();
+                p.edit().putString(key, entry.serialize()).apply();
             }
         } catch (Throwable ignored) {
         }
@@ -184,8 +214,8 @@ public class SilentGhostReadStore {
 
     /**
      * Apply the locally-read Ghost Mode watermark to a dialog received from the
-     * Telegram server or reloaded from cache so stale unread counts (e.g. 1,000 old
-     * group/channel messages read last night) NEVER reappear the next morning.
+     * Telegram server or reloaded from cache so stale unread counts AND `@` mention
+     * badges NEVER reappear after sync.
      */
     public static void applyToServerDialog(int account, TLRPC.Dialog dialog) {
         if (dialog == null || dialog.id == 0) {
@@ -201,39 +231,42 @@ public class SilentGhostReadStore {
             return;
         }
         int ghostMax = entry.maxReadId;
-        if (dialog.read_inbox_max_id >= ghostMax) {
-            // Server has caught up (e.g. read from another device or after turning Ghost Mode off).
+        if (dialog.read_inbox_max_id >= ghostMax && dialog.unread_mentions_count == 0) {
+            // Server has fully caught up (read from another device or Ghost Mode disabled).
             clear(account, dialog.id);
             return;
         }
-        dialog.read_inbox_max_id = ghostMax;
+        if (dialog.read_inbox_max_id < ghostMax) {
+            dialog.read_inbox_max_id = ghostMax;
+        }
         if (dialog.top_message <= ghostMax) {
-            // Server still has old unread messages we already read in SilentGram -> keep at 0!
             int serverUnread = dialog.unread_count;
+            int serverMentions = dialog.unread_mentions_count;
             dialog.unread_count = 0;
+            dialog.unread_mentions_count = 0;
             dialog.unread_mark = false;
-            // Keep absorbedUnread synced to server's true count at this watermark so any
-            // future new message overnight computes exact delta (e.g. 1003 - 1000 = 3).
-            if (serverUnread > entry.absorbedUnread) {
-                localReadMax.put(key, new Entry(ghostMax, serverUnread));
-                try {
-                    SharedPreferences p = prefs();
-                    if (p != null) {
-                        p.edit().putString(key, ghostMax + ":" + serverUnread).apply();
-                    }
-                } catch (Throwable ignored) {
+            int nextUnread = Math.max(entry.absorbedUnread, serverUnread);
+            int nextMentions = Math.max(entry.absorbedMentions, serverMentions);
+            if (nextUnread != entry.absorbedUnread || nextMentions != entry.absorbedMentions) {
+                Entry updated = new Entry(ghostMax, nextUnread, nextMentions);
+                localReadMax.put(key, updated);
+                persist(key, updated);
+            }
+        } else {
+            if (dialog.unread_count > 0) {
+                int adjusted = dialog.unread_count;
+                if (entry.absorbedUnread > 0) {
+                    adjusted = Math.max(1, adjusted - entry.absorbedUnread);
                 }
+                int idDiff = dialog.top_message - ghostMax;
+                if (idDiff > 0 && adjusted > idDiff) {
+                    adjusted = idDiff;
+                }
+                dialog.unread_count = adjusted;
             }
-        } else if (dialog.unread_count > 0) {
-            int adjusted = dialog.unread_count;
-            if (entry.absorbedUnread > 0) {
-                adjusted = Math.max(1, adjusted - entry.absorbedUnread);
+            if (dialog.unread_mentions_count > 0 && entry.absorbedMentions > 0) {
+                dialog.unread_mentions_count = Math.max(0, dialog.unread_mentions_count - entry.absorbedMentions);
             }
-            int idDiff = dialog.top_message - ghostMax;
-            if (idDiff > 0 && adjusted > idDiff) {
-                adjusted = idDiff;
-            }
-            dialog.unread_count = adjusted;
         }
     }
 }

@@ -12372,7 +12372,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 photoBig = user.photo.photo_big;
             }
             avatarDrawable.setInfo(currentAccount, user);
-            final TLRPC.EmojiStatus emojiStatus = getMessagesController().isSuspiciousPeer(user.id) ? null : user.emoji_status;
+            // SilentGram: always show the user's real custom emoji status on their profile (matching chat list).
+            final TLRPC.EmojiStatus emojiStatus = user.emoji_status;
 
             final MessagesController.PeerColor wasPeerColor = peerColor;
             peerColor = MessagesController.PeerColor.fromCollectible(emojiStatus);

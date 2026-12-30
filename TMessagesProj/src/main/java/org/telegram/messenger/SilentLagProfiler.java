@@ -1183,7 +1183,8 @@ public class SilentLagProfiler {
         }
         try {
             sb.append("SilentProxyManager: proxies=").append(SharedConfig.proxyList != null ? SharedConfig.proxyList.size() : 0)
-                    .append(" enabled=").append(SharedConfig.isProxyEnabled()).append("\n");
+                    .append(" enabled=").append(SharedConfig.isProxyEnabled())
+                    .append(" mode=").append(SilentProxyManager.getConnectionModeSummary()).append("\n");
         } catch (Throwable ignored) {
         }
 

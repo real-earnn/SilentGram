@@ -9,9 +9,9 @@ import com.yandex.mobile.ads.common.AdRequestError;
 import com.yandex.mobile.ads.common.AdTheme;
 import com.yandex.mobile.ads.common.YandexAds;
 import com.yandex.mobile.ads.nativeads.NativeAd;
+import com.yandex.mobile.ads.nativeads.NativeAdLoadListener;
+import com.yandex.mobile.ads.nativeads.NativeAdLoader;
 import com.yandex.mobile.ads.nativeads.NativeAdOptions;
-import com.yandex.mobile.ads.nativeads.NativeBulkAdLoadListener;
-import com.yandex.mobile.ads.nativeads.NativeBulkAdLoader;
 
 import org.telegram.ui.ActionBar.Theme;
 
@@ -19,7 +19,6 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.Iterator;
-import java.util.List;
 import java.util.Locale;
 
 /**
@@ -136,8 +135,8 @@ public class SilentAdsManager {
     private boolean initialized;
     private String initError;
 
-    /** Strong reference to the Yandex bulk native loader (required by Yandex SDK docs). */
-    private NativeBulkAdLoader nativeBulkAdLoader;
+    /** Strong reference to the Yandex native ad loader (required by Yandex SDK docs). */
+    private NativeAdLoader nativeAdLoader;
 
     /** Last native load outcome, human readable, for the debug report. */
     private String lastLoadState = "not started";
@@ -384,44 +383,37 @@ public class SilentAdsManager {
         }
 
         try {
-            if (nativeBulkAdLoader == null) {
-                nativeBulkAdLoader = new NativeBulkAdLoader(context);
+            if (nativeAdLoader == null) {
+                nativeAdLoader = new NativeAdLoader(context);
             }
             AdRequest request = buildAdRequest(getActiveAdUnitId());
             // shouldLoadImagesAutomatically = true ensures icons/images are ready before bind.
             NativeAdOptions options = new NativeAdOptions(true);
-            nativeBulkAdLoader.loadAds(request, REFILL_COUNT, options, new NativeBulkAdLoadListener() {
+            nativeAdLoader.loadAd(request, options, new NativeAdLoadListener() {
                 @Override
-                public void onAdsLoaded(@NonNull List<NativeAd> nativeAds) {
-                    int added = 0;
+                public void onAdLoaded(@NonNull NativeAd nativeAd) {
+                    int poolSize;
                     long now = System.currentTimeMillis();
                     synchronized (SilentAdsManager.this) {
                         loadInFlight = false;
                         lastLoadAtMs = now;
                         purgeExpiredLocked();
-                        if (nativeAds != null) {
-                            for (NativeAd ad : nativeAds) {
-                                if (ad != null && pool.size() < POOL_MAX) {
-                                    pool.add(new PooledAd(ad, now));
-                                    added++;
-                                }
-                            }
+                        if (pool.size() < POOL_MAX) {
+                            pool.add(new PooledAd(nativeAd, now));
                         }
-                        if (added > 0) {
-                            lastLoadError = null;
-                            lastLoadState = "loaded (+" + added + ", pool " + pool.size() + ")";
-                        } else {
-                            lastLoadFailedAtMs = now;
-                            lastLoadError = "empty bulk response";
-                            lastLoadState = "failed (empty response)";
-                        }
+                        poolSize = pool.size();
+                        lastLoadError = null;
+                        lastLoadState = "loaded (pool " + poolSize + ")";
                     }
-                    FileLog.d("SilentAds: Yandex native bulk loaded added=" + added + " pool=" + getPoolSize());
+                    FileLog.d("SilentAds: Yandex native loaded pool=" + poolSize);
                     notifyPoolListeners();
+                    if (poolSize < 2) {
+                        AndroidUtilities.runOnUIThread(() -> ensureLoadedInternal(allowPremium), 1500);
+                    }
                 }
 
                 @Override
-                public void onAdsFailedToLoad(@NonNull AdRequestError error) {
+                public void onAdFailedToLoad(@NonNull AdRequestError error) {
                     synchronized (SilentAdsManager.this) {
                         loadInFlight = false;
                         lastLoadAtMs = System.currentTimeMillis();
@@ -440,7 +432,7 @@ public class SilentAdsManager {
                 lastLoadError = String.valueOf(e.getMessage());
                 lastLoadState = "failed (exception: " + lastLoadError + ")";
             }
-            FileLog.e("SilentAds: Yandex native loadAds threw", e);
+            FileLog.e("SilentAds: Yandex native loadAd threw", e);
         }
     }
 

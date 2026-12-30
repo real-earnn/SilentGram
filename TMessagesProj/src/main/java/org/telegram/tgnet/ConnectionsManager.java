@@ -734,12 +734,13 @@ public class ConnectionsManager extends BaseController {
         final SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
         ProxySettings proxySettings = ProxySettings.fromSharedPreferences(preferences);
         boolean proxyEnabled = preferences.getBoolean("proxy_enabled", false);
-        // SilentGram W: a fresh install has no proxy saved yet — never
-        // let the first native init start direct. Fall back to OUR OWN
-        // proxy (same host/port/secret as SilentProxyManager.OWN_PROXY_*,
-        // hardcoded by design) so the first datacenter connection, and
-        // therefore the login, already goes through it.
-        if (!proxyEnabled || !proxySettings.isValid()) {
+        // SilentGram: when Telegram is directly reachable (abroad or VPN active),
+        // let the first connection start DIRECT without forcing an MTProto proxy.
+        // In blocked regions without VPN, fall back immediately to our own proxy
+        // so fresh-device login connects in milliseconds.
+        if (org.telegram.messenger.SilentProxyManager.shouldStartInDirectMode()) {
+            proxyEnabled = false;
+        } else if (!proxyEnabled || !proxySettings.isValid()) {
             proxySettings = ProxySettings.builder()
                     .setType(ProxySettings.Type.MTPROTO)
                     .setAddress("161.118.196.94")

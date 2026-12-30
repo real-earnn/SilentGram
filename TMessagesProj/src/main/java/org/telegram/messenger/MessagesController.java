@@ -12740,6 +12740,9 @@ public class MessagesController extends BaseController implements NotificationCe
         // SilentGram Ghost Mode: clear locally for our own view, but do NOT notify Telegram's servers.
         if (SilentSettings.isGhostModeEnabled(currentAccount)
                 && dialogId != getUserConfig().getClientUserId()) {
+            if (messageObject.messageOwner.mentioned) {
+                SilentGhostReadStore.recordLocalMentionRead(currentAccount, dialogId, messageObject.getId());
+            }
             return;
         }
         if (messageObject.getId() < 0) {
@@ -12772,6 +12775,7 @@ public class MessagesController extends BaseController implements NotificationCe
         getMessagesStorage().markMentionMessageAsRead(-channelId, mid, did);
         if (SilentSettings.isGhostModeEnabled(currentAccount)
                 && did != getUserConfig().getClientUserId()) {
+            SilentGhostReadStore.recordLocalMentionRead(currentAccount, did, mid);
             return;
         }
         if (channelId != 0) {
@@ -13045,7 +13049,8 @@ public class MessagesController extends BaseController implements NotificationCe
                             dialogId,
                             maxPositiveId,
                             curDlg != null ? curDlg.unread_count : 0,
-                            curDlg != null ? curDlg.top_message : 0
+                            curDlg != null ? curDlg.top_message : 0,
+                            curDlg != null ? curDlg.unread_mentions_count : 0
                     );
                 } else {
                     SilentGhostReadStore.clear(currentAccount, dialogId);
@@ -13066,6 +13071,13 @@ public class MessagesController extends BaseController implements NotificationCe
                             if (maxPositiveId != Integer.MIN_VALUE && dialog.unread_count > dialog.top_message - maxPositiveId) {
                                 dialog.unread_count = dialog.top_message - maxPositiveId;
                             }
+                        }
+
+                        if (silentGhostActive && dialog.unread_mentions_count > 0
+                                && (countDiff == 0 || maxPositiveId >= dialog.top_message)) {
+                            dialog.unread_mentions_count = 0;
+                            getMessagesStorage().resetMentionsCount(dialogId, 0, 0);
+                            getNotificationCenter().postNotificationName(NotificationCenter.updateMentionsCount, dialogId, 0L, 0);
                         }
 
                         boolean wasUnread;
