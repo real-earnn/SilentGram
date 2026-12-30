@@ -43,16 +43,23 @@ public class SilentAdsManager {
     /** Production Banner Ad Unit ID (compact adaptive sticky strip for bot chats). */
     public static final String BANNER_AD_UNIT_ID = "R-M-20772559-2";
 
-    /** Official Yandex demo ad unit IDs (used only if USE_TEST_ADS is enabled). */
+    /** Official Yandex demo ad unit IDs (used only during developer Demo Ads testing). */
     public static final String TEST_NATIVE_AD_UNIT_ID = "demo-native-app-yandex";
+    public static final String TEST_NATIVE_VIDEO_AD_UNIT_ID = "demo-native-video-yandex";
     public static final String TEST_BANNER_AD_UNIT_ID = "demo-banner-yandex";
 
     /**
-     * Production Yandex mode: uses real Ad Unit IDs. While the app is in Yandex
-     * moderation / test mode, Yandex serves safe test creatives automatically
-     * and transitions to live monetized ads once approved (zero code change needed).
+     * Production Yandex mode: uses real Ad Unit IDs by default for all users.
+     * Developers can toggle sessionDemoMode (in-memory only, resets on app restart)
+     * from Debug Report to visually test layout with guaranteed-fill Yandex demo creatives.
      */
     public static final boolean USE_TEST_ADS = false;
+
+    public static final int DEMO_MODE_OFF = 0;
+    public static final int DEMO_MODE_STANDARD = 1;
+    public static final int DEMO_MODE_VIDEO = 2;
+
+    private static volatile int sessionDemoMode = DEMO_MODE_OFF;
 
     /** Keep pooled native ads strictly fresh (45 minutes TTL). */
     private static final long AD_CACHE_TTL_MS = 45L * 60L * 1000L;
@@ -80,16 +87,68 @@ public class SilentAdsManager {
         return APP_ID;
     }
 
+    public static int getSessionDemoMode() {
+        return sessionDemoMode;
+    }
+
+    public static String getModeLabel() {
+        if (sessionDemoMode == DEMO_MODE_VIDEO) {
+            return "DEMO VIDEO (session only)";
+        }
+        if (USE_TEST_ADS || sessionDemoMode == DEMO_MODE_STANDARD) {
+            return "DEMO IMAGE (session only)";
+        }
+        return "PRODUCTION";
+    }
+
     public static String getActiveAdUnitId() {
-        return USE_TEST_ADS ? TEST_NATIVE_AD_UNIT_ID : NATIVE_AD_UNIT_ID;
+        if (sessionDemoMode == DEMO_MODE_VIDEO) {
+            return TEST_NATIVE_VIDEO_AD_UNIT_ID;
+        }
+        if (USE_TEST_ADS || sessionDemoMode == DEMO_MODE_STANDARD) {
+            return TEST_NATIVE_AD_UNIT_ID;
+        }
+        return NATIVE_AD_UNIT_ID;
     }
 
     public static String getActiveBannerAdUnitId() {
-        return USE_TEST_ADS ? TEST_BANNER_AD_UNIT_ID : BANNER_AD_UNIT_ID;
+        return (USE_TEST_ADS || sessionDemoMode != DEMO_MODE_OFF) ? TEST_BANNER_AD_UNIT_ID : BANNER_AD_UNIT_ID;
     }
 
     public static boolean isTestMode() {
-        return USE_TEST_ADS;
+        return USE_TEST_ADS || sessionDemoMode != DEMO_MODE_OFF;
+    }
+
+    /**
+     * Cycle session-only demo mode: OFF (Production) -> DEMO IMAGE -> DEMO VIDEO -> OFF.
+     * Resets automatically to PRODUCTION on app restart. Clears cached pool and reloads immediately.
+     */
+    public static int cycleSessionDemoMode() {
+        int next = (sessionDemoMode + 1) % 3;
+        sessionDemoMode = next;
+        SilentAdsManager mgr = getInstance();
+        mgr.resetAndReloadForModeSwitch();
+        return next;
+    }
+
+    private void resetAndReloadForModeSwitch() {
+        synchronized (this) {
+            pool.clear();
+            loadInFlight = false;
+            refillScheduled = false;
+            lastLoadFailedAtMs = 0;
+            lastLoadError = null;
+            lastLoadState = "reloading (" + getModeLabel() + ")";
+        }
+        AndroidUtilities.runOnUIThread(() -> {
+            try {
+                if (nativeAdLoader != null) {
+                    nativeAdLoader.cancelLoading();
+                }
+            } catch (Throwable ignored) {
+            }
+            ensureLoadedForNews();
+        });
     }
 
     public static String getSdkVersion() {

@@ -320,7 +320,7 @@ public class SilentDebugReport {
                 ads.put("initError", cap(initError, 300));
             }
             ads.put("network", "Yandex Mobile Ads SDK " + SilentAdsManager.getSdkVersion());
-            ads.put("mode", SilentAdsManager.isTestMode() ? "TEST (demo IDs)" : "PRODUCTION");
+            ads.put("mode", SilentAdsManager.getModeLabel());
             ads.put("appId", SilentAdsManager.APP_ID);
             ads.put("nativeAdUnit", SilentAdsManager.getActiveAdUnitId());
             ads.put("bannerAdUnit", SilentAdsManager.getActiveBannerAdUnitId());
@@ -343,6 +343,16 @@ public class SilentDebugReport {
         }
     }
 
+    private static String demoAdsButtonLabel(int mode) {
+        if (mode == SilentAdsManager.DEMO_MODE_STANDARD) {
+            return "Test Demo Ads: ON (Image + Banner) — Tap for Video";
+        }
+        if (mode == SilentAdsManager.DEMO_MODE_VIDEO) {
+            return "Test Demo Ads: ON (Video + Banner) — Tap for Production";
+        }
+        return "Test Demo Ads: OFF (Production) — Tap to Test";
+    }
+
     private static void showDialog(Activity activity, final String report) {
         Context context = activity;
         android.widget.LinearLayout content = new android.widget.LinearLayout(context);
@@ -363,6 +373,33 @@ public class SilentDebugReport {
         btnLp.setMargins(AndroidUtilities.dp(16), AndroidUtilities.dp(10), AndroidUtilities.dp(16), AndroidUtilities.dp(6));
         inspectorBtn.setOnClickListener(v -> SilentAdsManager.showDebugPanel(activity));
         content.addView(inspectorBtn, btnLp);
+
+        TextView demoBtn = new TextView(context);
+        demoBtn.setText(demoAdsButtonLabel(SilentAdsManager.getSessionDemoMode()));
+        demoBtn.setTextSize(13);
+        demoBtn.setTypeface(AndroidUtilities.bold());
+        demoBtn.setGravity(android.view.Gravity.CENTER);
+        int demoColor = SilentAdsManager.isTestMode() ? 0xFF2E9E5B : accent;
+        demoBtn.setTextColor(demoColor);
+        demoBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                AndroidUtilities.dp(8), Theme.multAlpha(demoColor, 0.14f), Theme.multAlpha(demoColor, 0.26f)));
+        demoBtn.setPadding(AndroidUtilities.dp(12), AndroidUtilities.dp(10), AndroidUtilities.dp(12), AndroidUtilities.dp(10));
+        android.widget.LinearLayout.LayoutParams demoLp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        demoLp.setMargins(AndroidUtilities.dp(16), AndroidUtilities.dp(2), AndroidUtilities.dp(16), AndroidUtilities.dp(6));
+        demoBtn.setOnClickListener(v -> {
+            int nextMode = SilentAdsManager.cycleSessionDemoMode();
+            demoBtn.setText(demoAdsButtonLabel(nextMode));
+            int nextColor = nextMode != SilentAdsManager.DEMO_MODE_OFF ? 0xFF2E9E5B : accent;
+            demoBtn.setTextColor(nextColor);
+            demoBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                    AndroidUtilities.dp(8), Theme.multAlpha(nextColor, 0.14f), Theme.multAlpha(nextColor, 0.26f)));
+            String msg = nextMode == SilentAdsManager.DEMO_MODE_OFF
+                    ? "Switched back to PRODUCTION Yandex Ads"
+                    : "Demo Ads ON (" + SilentAdsManager.getActiveAdUnitId() + ") — open News, Channel, or Bot now";
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show();
+        });
+        content.addView(demoBtn, demoLp);
 
         TextView text = new TextView(context);
         text.setText(report);
