@@ -16,34 +16,43 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import com.google.android.gms.ads.MediaContent;
-import com.google.android.gms.ads.nativead.MediaView;
-import com.google.android.gms.ads.nativead.NativeAd;
-import com.google.android.gms.ads.nativead.NativeAdView;
+import androidx.annotation.Nullable;
+
+import com.yandex.mobile.ads.common.AdBindingResult;
+import com.yandex.mobile.ads.common.ImpressionData;
+import com.yandex.mobile.ads.nativeads.MediaView;
+import com.yandex.mobile.ads.nativeads.NativeAd;
+import com.yandex.mobile.ads.nativeads.NativeAdAssets;
+import com.yandex.mobile.ads.nativeads.NativeAdEventListener;
+import com.yandex.mobile.ads.nativeads.NativeAdType;
+import com.yandex.mobile.ads.nativeads.NativeAdView;
+import com.yandex.mobile.ads.nativeads.NativeAdViewBinder;
+import com.yandex.mobile.ads.nativeads.NativeAdWarning;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.FileLog;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SilentAdsManager;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.SilentNativeAdView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.NewsAds;
 
-import java.util.Locale;
-
 /**
- * SilentGram: Telegram-News-post-styled AdMob NativeAd cell for the News tab.
+ * SilentGram: Telegram-News-post-styled Yandex NativeAd cell for the News tab.
  *
  * Shown to BOTH Premium and free users inside the News feed (spaced every ~11
  * posts via NewsAds.Queue + NewsActivity.placeAds). Styled to blend cleanly
  * with Telegram's News FeedItemCell / FeedAdCell posts:
- * - Compact mode (2 of every 3 ads): circular icon + headline + "Ad" badge +
- *   optional rating + 1-2 line body + clean pill CTA button (takes minimal space).
- * - Featured mode (1 of every 3 ads, only when the ad includes media): adds a
- *   clean rounded MediaView preview (capped at 165dp height) between body & CTA.
+ * - Compact mode (2 of every 3 non-video ads): circular icon/favicon + title +
+ *   "Ad" badge + optional age/rating/domain + 2-line body + clean pill CTA button.
+ * - Featured / Video mode (every 3rd slot with media, OR any video/MEDIA ad):
+ *   adds a rounded MediaView (176dp height, >= 300x160dp for Yandex video
+ *   compliance) between body & CTA.
  */
 public class SilentFeedAdCell extends FrameLayout {
 
@@ -51,13 +60,18 @@ public class SilentFeedAdCell extends FrameLayout {
     private final NativeAdView nativeAdView;
     private final LinearLayout rootColumn;
     private final ImageView iconView;
-    private final TextView headlineView;
-    private final TextView adBadgeView;
-    private final TextView metaView;
+    private final ImageView faviconView;
+    private final TextView titleView;
+    private final TextView sponsoredView;
+    private final TextView ageView;
+    private final SilentNativeAdView.StarRatingView ratingView;
+    private final TextView domainView;
+    private final ImageView feedbackView;
     private final ImageView closeView;
     private final TextView bodyView;
     private final FrameLayout mediaContainer;
     private final MediaView mediaView;
+    private final TextView warningView;
     private final TextView ctaView;
     private final Paint dividerPaint = new Paint();
 
@@ -81,7 +95,7 @@ public class SilentFeedAdCell extends FrameLayout {
         rootColumn.setPadding(dp(16), dp(12), dp(16), dp(12));
         nativeAdView.addView(rootColumn, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        // Header row: circular avatar/icon + headline/badge/meta + subtle X hide button
+        // Header row: circular avatar/icon + title/badge/meta + Yandex feedback icon + subtle X hide button
         LinearLayout headerRow = new LinearLayout(context);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -98,37 +112,68 @@ public class SilentFeedAdCell extends FrameLayout {
         });
         headerRow.addView(iconView, LayoutHelper.createLinear(38, 38, 0, 0, 10, 0));
 
+        faviconView = new ImageView(context);
+        faviconView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        faviconView.setClipToOutline(true);
+        faviconView.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setOval(0, 0, view.getWidth(), view.getHeight());
+            }
+        });
+        faviconView.setVisibility(GONE);
+        headerRow.addView(faviconView, LayoutHelper.createLinear(24, 24, 0, 0, 8, 0));
+
         LinearLayout titleCol = new LinearLayout(context);
         titleCol.setOrientation(LinearLayout.VERTICAL);
         headerRow.addView(titleCol, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
 
-        headlineView = new TextView(context);
-        headlineView.setTypeface(AndroidUtilities.bold());
-        headlineView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
-        headlineView.setMaxLines(1);
-        headlineView.setEllipsize(TextUtils.TruncateAt.END);
-        titleCol.addView(headlineView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        titleView = new TextView(context);
+        titleView.setTypeface(AndroidUtilities.bold());
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        titleView.setMaxLines(1);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        titleCol.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         LinearLayout subRow = new LinearLayout(context);
         subRow.setOrientation(LinearLayout.HORIZONTAL);
         subRow.setGravity(Gravity.CENTER_VERTICAL);
         titleCol.addView(subRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
 
-        adBadgeView = new TextView(context);
-        adBadgeView.setText("Ad");
-        adBadgeView.setTypeface(AndroidUtilities.bold());
-        adBadgeView.setGravity(Gravity.CENTER);
-        adBadgeView.setMinWidth(dp(22));
-        adBadgeView.setMinHeight(dp(18));
-        adBadgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f);
-        adBadgeView.setPadding(dp(6), dp(2), dp(6), dp(2));
-        subRow.addView(adBadgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
+        sponsoredView = new TextView(context);
+        sponsoredView.setText("Ad");
+        sponsoredView.setTypeface(AndroidUtilities.bold());
+        sponsoredView.setGravity(Gravity.CENTER);
+        sponsoredView.setMinWidth(dp(22));
+        sponsoredView.setMinHeight(dp(18));
+        sponsoredView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f);
+        sponsoredView.setPadding(dp(6), dp(2), dp(6), dp(2));
+        subRow.addView(sponsoredView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
 
-        metaView = new TextView(context);
-        metaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-        metaView.setMaxLines(1);
-        metaView.setEllipsize(TextUtils.TruncateAt.END);
-        subRow.addView(metaView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        ageView = new TextView(context);
+        ageView.setTypeface(AndroidUtilities.bold());
+        ageView.setGravity(Gravity.CENTER);
+        ageView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5f);
+        ageView.setPadding(dp(4), dp(1), dp(4), dp(1));
+        ageView.setVisibility(GONE);
+        subRow.addView(ageView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
+
+        ratingView = new SilentNativeAdView.StarRatingView(context, true);
+        ratingView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+        ratingView.setVisibility(GONE);
+        subRow.addView(ratingView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
+
+        domainView = new TextView(context);
+        domainView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        domainView.setMaxLines(1);
+        domainView.setEllipsize(TextUtils.TruncateAt.END);
+        domainView.setVisibility(GONE);
+        subRow.addView(domainView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+        feedbackView = new ImageView(context);
+        feedbackView.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        feedbackView.setPadding(dp(3), dp(3), dp(3), dp(3));
+        headerRow.addView(feedbackView, LayoutHelper.createLinear(26, 26, Gravity.CENTER_VERTICAL, 4, 0, 2, 0));
 
         closeView = new ImageView(context);
         closeView.setImageResource(R.drawable.msg_close);
@@ -139,11 +184,9 @@ public class SilentFeedAdCell extends FrameLayout {
                 onHideListener.run();
             }
         });
-        // Reserve top-right clearance so Google's AdChoices overlay never collides with closeView.
-        headerRow.setPadding(0, 0, dp(24), 0);
-        headerRow.addView(closeView, LayoutHelper.createLinear(28, 28, Gravity.CENTER_VERTICAL, 6, 0, 0, 0));
+        headerRow.addView(closeView, LayoutHelper.createLinear(28, 28, Gravity.CENTER_VERTICAL, 2, 0, 0, 0));
 
-        // Body copy (compact 2 lines, or up to 3 lines on occasional featured card)
+        // Body copy (compact 2 lines, or up to 3 lines on featured/video card)
         bodyView = new TextView(context);
         bodyView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
         bodyView.setLineSpacing(dp(2), 1f);
@@ -151,7 +194,7 @@ public class SilentFeedAdCell extends FrameLayout {
         bodyView.setEllipsize(TextUtils.TruncateAt.END);
         rootColumn.addView(bodyView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
 
-        // Optional rounded MediaView (only visible on 1-in-3 featured slots with media)
+        // Rounded MediaView (visible on featured slots with media, or any video/MEDIA ad >= 300x160dp)
         mediaContainer = new FrameLayout(context);
         mediaContainer.setClipToOutline(true);
         mediaContainer.setOutlineProvider(new ViewOutlineProvider() {
@@ -162,9 +205,16 @@ public class SilentFeedAdCell extends FrameLayout {
         });
         mediaContainer.setVisibility(GONE);
         mediaView = new MediaView(context);
-        mediaView.setImageScaleType(ImageView.ScaleType.CENTER_CROP);
-        mediaContainer.addView(mediaView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 165));
+        mediaContainer.addView(mediaView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 176));
         rootColumn.addView(mediaContainer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 0));
+
+        // Legal warning text (shown only when provided by Yandex)
+        warningView = new TextView(context);
+        warningView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+        warningView.setMaxLines(2);
+        warningView.setEllipsize(TextUtils.TruncateAt.END);
+        warningView.setVisibility(GONE);
+        rootColumn.addView(warningView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
 
         // Subtle Telegram-style full-width tinted CTA pill button
         ctaView = new TextView(context);
@@ -187,11 +237,15 @@ public class SilentFeedAdCell extends FrameLayout {
         int divider = Theme.getColor(Theme.key_divider, resourcesProvider);
 
         setBackgroundColor(bg);
-        headlineView.setTextColor(text);
+        titleView.setTextColor(text);
         bodyView.setTextColor(Theme.multAlpha(text, 0.9f));
-        adBadgeView.setTextColor(accent);
-        adBadgeView.setBackground(Theme.createRoundRectDrawable(dp(4), Theme.multAlpha(accent, 0.14f)));
-        metaView.setTextColor(sub);
+        warningView.setTextColor(sub);
+        sponsoredView.setTextColor(accent);
+        sponsoredView.setBackground(Theme.createRoundRectDrawable(dp(4), Theme.multAlpha(accent, 0.14f)));
+        ageView.setTextColor(sub);
+        ageView.setBackground(Theme.createRoundRectDrawable(dp(4), Theme.multAlpha(sub, 0.14f)));
+        ratingView.setTextColor(0xFFFFB300);
+        domainView.setTextColor(sub);
         closeView.setColorFilter(Theme.multAlpha(sub, 0.75f));
         ctaView.setTextColor(accent);
         ctaView.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(10), Theme.multAlpha(accent, 0.12f), Theme.multAlpha(accent, 0.22f)));
@@ -213,74 +267,74 @@ public class SilentFeedAdCell extends FrameLayout {
         boundModel = model;
         boundNativeAd = ad;
 
-        nativeAdView.setHeadlineView(headlineView);
-        nativeAdView.setBodyView(bodyView);
-        nativeAdView.setIconView(iconView);
-        nativeAdView.setCallToActionView(ctaView);
+        NativeAdAssets assets = ad.getAdAssets();
+        boolean hasIcon = assets.getIcon() != null;
+        boolean hasFavicon = !hasIcon && assets.getFavicon() != null;
+        boolean hasVideo = assets.getMedia() != null && assets.getMedia().getHasVideo();
+        boolean hasVisual = assets.getMedia() != null || assets.getImage() != null;
+        boolean showMedia = hasVideo || ad.getAdType() == NativeAdType.MEDIA || (model.featuredLarge && hasVisual);
+        boolean hasBody = !TextUtils.isEmpty(assets.getBody());
+        boolean hasDomain = !TextUtils.isEmpty(assets.getDomain());
+        boolean hasAge = !TextUtils.isEmpty(assets.getAge());
+        boolean hasCta = !TextUtils.isEmpty(assets.getCallToAction());
+        NativeAdWarning warning = assets.getWarning();
+        boolean hasWarning = warning != null && !TextUtils.isEmpty(warning.getValue());
 
-        boolean showMedia = false;
-        if (model.featuredLarge) {
-            MediaContent mc = ad.getMediaContent();
-            boolean hasVisual = mc != null && (mc.hasVideoContent() || (ad.getImages() != null && !ad.getImages().isEmpty()));
-            if (hasVisual) {
-                showMedia = true;
-                nativeAdView.setMediaView(mediaView);
-                mediaView.setMediaContent(mc);
-            }
-        }
-        if (!showMedia) {
-            nativeAdView.setMediaView(null);
-        }
-        mediaContainer.setVisibility(showMedia ? VISIBLE : GONE);
+        iconView.setVisibility(hasIcon ? VISIBLE : GONE);
+        faviconView.setVisibility(hasFavicon ? VISIBLE : GONE);
+        feedbackView.setVisibility(assets.isFeedbackAvailable() ? VISIBLE : GONE);
+        ageView.setVisibility(hasAge ? VISIBLE : GONE);
+        domainView.setVisibility(hasDomain ? VISIBLE : GONE);
+        bodyView.setVisibility(hasBody ? VISIBLE : GONE);
         bodyView.setMaxLines(showMedia ? 3 : 2);
-
-        if (!alreadyBound) {
-            nativeAdView.setNativeAd(ad);
-        }
-
-        headlineView.setText(ad.getHeadline() != null ? ad.getHeadline() : "");
-
-        if (ad.getIcon() != null && ad.getIcon().getDrawable() != null) {
-            iconView.setImageDrawable(ad.getIcon().getDrawable());
-            iconView.setVisibility(VISIBLE);
+        mediaContainer.setVisibility(showMedia ? VISIBLE : GONE);
+        warningView.setVisibility(hasWarning ? VISIBLE : GONE);
+        ctaView.setVisibility(hasCta ? VISIBLE : GONE);
+        if (assets.getRating() == null || assets.getRating() <= 0f) {
+            ratingView.setVisibility(GONE);
         } else {
-            iconView.setVisibility(GONE);
-        }
-
-        StringBuilder meta = new StringBuilder();
-        if (ad.getStarRating() != null) {
-            meta.append(String.format(Locale.US, "\u2605 %.1f", ad.getStarRating()));
-        }
-        if (!TextUtils.isEmpty(ad.getAdvertiser())) {
-            if (meta.length() > 0) meta.append(" \u00B7 ");
-            meta.append(ad.getAdvertiser());
-        } else if (!TextUtils.isEmpty(ad.getStore())) {
-            if (meta.length() > 0) meta.append(" \u00B7 ");
-            meta.append(ad.getStore());
-        }
-        if (meta.length() > 0) {
-            metaView.setText(meta.toString());
-            metaView.setVisibility(VISIBLE);
-        } else {
-            metaView.setVisibility(GONE);
-        }
-
-        if (!TextUtils.isEmpty(ad.getBody())) {
-            bodyView.setText(ad.getBody());
-            bodyView.setVisibility(VISIBLE);
-        } else {
-            bodyView.setVisibility(GONE);
-        }
-
-        if (!TextUtils.isEmpty(ad.getCallToAction())) {
-            ctaView.setText(ad.getCallToAction());
-            ctaView.setVisibility(VISIBLE);
-        } else {
-            ctaView.setVisibility(GONE);
+            ratingView.setRating(assets.getRating());
         }
 
         if (!alreadyBound) {
+            NativeAdViewBinder.Builder binderBuilder = new NativeAdViewBinder.Builder(nativeAdView)
+                    .setTitleView(titleView)
+                    .setBodyView(bodyView)
+                    .setCallToActionView(ctaView)
+                    .setIconView(iconView)
+                    .setFaviconView(faviconView)
+                    .setFeedbackView(feedbackView)
+                    .setSponsoredView(sponsoredView)
+                    .setAgeView(ageView)
+                    .setDomainView(domainView)
+                    .setRatingView(ratingView)
+                    .setWarningView(warningView);
+            if (showMedia) {
+                binderBuilder.setMediaView(mediaView);
+            }
+
+            AdBindingResult result = ad.bindNativeAd(binderBuilder.build());
+            if (result instanceof AdBindingResult.Failure) {
+                AdBindingResult.Failure failure = (AdBindingResult.Failure) result;
+                FileLog.e("SilentAds: Yandex news bindNativeAd failed missing=" + failure.getMissingAssetName(), failure.getException());
+            } else {
+                ad.setNativeAdEventListener(new NativeAdEventListener() {
+                    @Override
+                    public void onAdClicked() {
+                        FileLog.d("SilentAds: Yandex news ad clicked");
+                    }
+
+                    @Override
+                    public void onImpression(@Nullable ImpressionData impressionData) {
+                        FileLog.d("SilentAds: Yandex news ad impression");
+                    }
+                });
+            }
             SilentAdsManager.getInstance().recordShown(showMedia ? "news_featured" : "news_compact", "news_feed");
+        }
+
+        if (TextUtils.isEmpty(sponsoredView.getText())) {
+            sponsoredView.setText("Ad");
         }
     }
 

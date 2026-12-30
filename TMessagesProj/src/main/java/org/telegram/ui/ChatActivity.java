@@ -360,7 +360,7 @@ import java.io.FileWriter;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.URLDecoder;
-import com.google.android.gms.ads.nativead.NativeAd;
+import com.yandex.mobile.ads.nativeads.NativeAd;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
@@ -11755,27 +11755,19 @@ public class ChatActivity extends BaseFragment implements
         topPanelLayout.setDebugName(silentBotAdView, "silent bot ad strip");
     }
 
-    /** Bind a pooled ad to the bot strip; while the pool is empty the strip stays hidden (no blank bar). */
+    /** Load the Yandex sticky banner for the bot top strip; stays hidden until onAdLoaded fires. */
     private void silentBindBotAdStrip() {
         if (silentBotAdView == null || !isSilentBotAdsEnabled() || silentBotAdDismissed) {
             return;
         }
-        if (silentBotAdView.getBoundAd() != null) {
+        if (silentBotAdView.hasLoadedAd()) {
             return;
         }
-        if (silentBotStripPoolListener == null) {
-            silentBotStripPoolListener = () -> {
-                silentBindBotAdStrip();
+        silentBotAdView.loadBannerAd(() -> {
+            if (!isFinished && !isFinishing() && silentBotAdView != null && !silentBotAdDismissed) {
                 updateTopPanel(false);
-            };
-            SilentAdsManager.getInstance().addPoolListener(silentBotStripPoolListener);
-        }
-        NativeAd ad = SilentAdsManager.getInstance().takeAd();
-        if (ad == null) {
-            SilentAdsManager.getInstance().ensureLoaded();
-            return;
-        }
-        silentBotAdView.bindAd(ad);
+            }
+        });
     }
 
     /**
@@ -32237,9 +32229,8 @@ public class ChatActivity extends BaseFragment implements
             topPanelLayout.setViewVisible(translateButton, showTranslate, animated);
             topPanelLayout.setViewVisible(bizBotButton, showBizBot, animated);
             topPanelLayout.setViewVisible(botAdView, showBotAd, animated);
-            // SilentAds: the strip only becomes visible once it actually
-            // has an ad bound (never a blank bar while the pool is empty).
-            topPanelLayout.setViewVisible(silentBotAdView, showSilentBotAd && silentBotAdView != null && silentBotAdView.getBoundAd() != null, animated);
+            // SilentAds: the strip only becomes visible once the Yandex banner has loaded.
+            topPanelLayout.setViewVisible(silentBotAdView, showSilentBotAd && silentBotAdView != null && silentBotAdView.hasLoadedAd(), animated);
             topPanelLayout.setViewVisible(addProfilePictureButton, showAddProfilePicture, animated);
         }
 
@@ -40286,20 +40277,11 @@ public class ChatActivity extends BaseFragment implements
             return (n + 1) % SILENT_AD_INTERVAL == 0;
         }
 
-        /** Destroy every NativeAd owned by this adapter (call when the chat is destroyed). */
+        /** Release every Yandex NativeAd owned by this adapter (call when the chat is destroyed). */
         public void silentDestroyAds() {
             if (silentPoolListener != null) {
                 SilentAdsManager.getInstance().removePoolListener(silentPoolListener);
                 silentPoolListener = null;
-            }
-            for (int i = 0; i < silentSlotAds.size(); i++) {
-                NativeAd ad = silentSlotAds.valueAt(i);
-                if (ad != null) {
-                    try {
-                        ad.destroy();
-                    } catch (Throwable ignored) {
-                    }
-                }
             }
             silentSlotAds.clear();
             silentDismissedSlots.clear();
@@ -41059,14 +41041,7 @@ public class ChatActivity extends BaseFragment implements
             adView.setPlacement(slot == SILENT_AD_END_SLOT ? "channel-end" : "channel-mid", ChatActivity.this.getSilentAdsDialogLabel());
             adView.setOnCloseListener(() -> ChatActivity.this.onSilentAdClose(() -> {
                 silentDismissedSlots.add(dismissSlot);
-                NativeAd old = silentSlotAds.get(dismissSlot);
-                if (old != null) {
-                    try {
-                        old.destroy();
-                    } catch (Throwable ignored) {
-                    }
-                    silentSlotAds.remove(dismissSlot);
-                }
+                silentSlotAds.remove(dismissSlot);
                 int pos = dismissSlot == SILENT_AD_END_SLOT ? silentAdEndRow : positionForMessageIndex(dismissSlot) + 1;
                 if (pos >= 0) {
                     notifyItemChanged(pos);

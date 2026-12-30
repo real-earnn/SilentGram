@@ -2,56 +2,66 @@ package org.telegram.messenger;
 
 import android.content.Context;
 
-import com.google.android.gms.ads.AdListener;
-import com.google.android.gms.ads.AdLoader;
-import com.google.android.gms.ads.AdRequest;
-import com.google.android.gms.ads.LoadAdError;
-import com.google.android.gms.ads.MobileAds;
-import com.google.android.gms.ads.VideoOptions;
-import com.google.android.gms.ads.nativead.NativeAd;
-import com.google.android.gms.ads.nativead.NativeAdOptions;
+import androidx.annotation.NonNull;
+
+import com.yandex.mobile.ads.common.AdRequest;
+import com.yandex.mobile.ads.common.AdRequestError;
+import com.yandex.mobile.ads.common.AdTheme;
+import com.yandex.mobile.ads.common.YandexAds;
+import com.yandex.mobile.ads.nativeads.NativeAd;
+import com.yandex.mobile.ads.nativeads.NativeAdOptions;
+import com.yandex.mobile.ads.nativeads.NativeBulkAdLoadListener;
+import com.yandex.mobile.ads.nativeads.NativeBulkAdLoader;
+
+import org.telegram.ui.ActionBar.Theme;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
 
 /**
- * SilentGram: Google AdMob Native Advanced Ads Manager.
+ * SilentGram: Yandex Mobile Ads SDK 8.8.1 Manager.
  *
- * Compliant with Google AdMob Native Ads & Google Play policies:
- * - Uses official NativeAdView with explicit AdChoices placement (TOP_RIGHT)
- *   and muted video start via NativeAdOptions.
- * - Enforces AdMob's 1-hour native ad freshness policy (auto-destroys cached
- *   ads older than 50 minutes before displaying).
- * - Initializes MobileAds off the main UI thread (ANR-free).
+ * Compliant with Yandex Advertising Network & Google Play policies:
+ * - All Yandex SDK calls execute strictly on the main UI thread.
+ * - Starts video ads muted via YandexAds.getAdVolumeController().setMuted(true).
+ * - Disables location tracking via YandexAds.setLocationTracking(false).
+ * - Keeps cached NativeAds fresh (auto-purges entries older than 45 minutes).
  * - Placements:
- *   1. Broadcast channels (non-admin, non-Premium only)
- *   2. Bot chats top strip (non-Premium only)
- *   3. News feed (both Premium and non-Premium users)
+ *   1. Broadcast channels (non-admin, non-Premium only) -> Native ad (R-M-20772559-1)
+ *   2. Bot chats top strip (non-Premium only) -> Sticky Banner ad (R-M-20772559-2)
+ *   3. News feed (BOTH Premium and non-Premium users) -> Native ad (R-M-20772559-1)
  */
 public class SilentAdsManager {
 
-    /** AdMob App ID (app "SilentGram"). Also in AndroidManifest.xml. */
-    public static final String APP_ID = "ca-app-pub-1165992668251695~5605857807";
-    /** Google's official demo App ID (developers.google.com/admob/android/test-ads). */
-    public static final String TEST_APP_ID = "ca-app-pub-3940256099942544~3347511713";
-    /** Native Advanced ad unit ID. */
-    public static final String NATIVE_AD_UNIT_ID = "ca-app-pub-1165992668251695/5644320599";
-    /** Google's official demo Native ad unit (developers.google.com/admob/android/test-ads). */
-    public static final String TEST_NATIVE_AD_UNIT_ID = "ca-app-pub-3940256099942544/2247696110";
+    /** Yandex Advertising Network App ID for SilentGram (com.silentgram.org). */
+    public static final String APP_ID = "20772559";
+    /** Production Custom Native Ad Unit ID (text, images, media banners, muted video). */
+    public static final String NATIVE_AD_UNIT_ID = "R-M-20772559-1";
+    /** Production Banner Ad Unit ID (compact adaptive sticky strip for bot chats). */
+    public static final String BANNER_AD_UNIT_ID = "R-M-20772559-2";
+
+    /** Official Yandex demo ad unit IDs (used only if USE_TEST_ADS is enabled). */
+    public static final String TEST_NATIVE_AD_UNIT_ID = "demo-native-app-yandex";
+    public static final String TEST_BANNER_AD_UNIT_ID = "demo-banner-yandex";
 
     /**
-     * Production AdMob mode: uses the real App ID (also set in AndroidManifest.xml)
-     * and real Native ad unit ID. For safe testing, add the test version in AdMob
-     * Console -> Settings -> Test apps (Test mode ON) so Google serves safe test ads
-     * automatically without code changes.
+     * Production Yandex mode: uses real Ad Unit IDs. While the app is in Yandex
+     * moderation / test mode, Yandex serves safe test creatives automatically
+     * and transitions to live monetized ads once approved (zero code change needed).
      */
     public static final boolean USE_TEST_ADS = false;
 
-    /** AdMob native ads expire after 60 minutes; purge cached ads after 50 minutes to stay strictly fresh. */
-    private static final long AD_CACHE_TTL_MS = 50L * 60L * 1000L;
+    /** Keep pooled native ads strictly fresh (45 minutes TTL). */
+    private static final long AD_CACHE_TTL_MS = 45L * 60L * 1000L;
+
+    /** How many native ads to request per bulk refill. */
+    private static final int REFILL_COUNT = 3;
+    /** Max native ads kept pooled. */
+    private static final int POOL_MAX = 5;
 
     private static final class PooledAd {
         final NativeAd ad;
@@ -67,24 +77,51 @@ public class SilentAdsManager {
         }
     }
 
-    /** The App ID actually used (test ID while USE_TEST_ADS; mirrors the manifest). */
     public static String getActiveAppId() {
-        return USE_TEST_ADS ? TEST_APP_ID : APP_ID;
+        return APP_ID;
     }
 
-    /** The ad unit actually used for loads (test unit while USE_TEST_ADS). */
     public static String getActiveAdUnitId() {
         return USE_TEST_ADS ? TEST_NATIVE_AD_UNIT_ID : NATIVE_AD_UNIT_ID;
+    }
+
+    public static String getActiveBannerAdUnitId() {
+        return USE_TEST_ADS ? TEST_BANNER_AD_UNIT_ID : BANNER_AD_UNIT_ID;
     }
 
     public static boolean isTestMode() {
         return USE_TEST_ADS;
     }
 
-    /** How many native ads to request in one background refill. */
-    private static final int REFILL_COUNT = 3;
-    /** Max ads kept pooled. */
-    private static final int POOL_MAX = 5;
+    public static String getSdkVersion() {
+        try {
+            return YandexAds.getLibraryVersion();
+        } catch (Throwable ignored) {
+            return "8.8.1";
+        }
+    }
+
+    public static AdRequest buildAdRequest(String adUnitId) {
+        AdRequest.Builder builder = new AdRequest.Builder(adUnitId);
+        try {
+            builder.setPreferredTheme(Theme.isCurrentThemeDark() ? AdTheme.DARK : AdTheme.LIGHT);
+        } catch (Throwable ignored) {
+        }
+        return builder.build();
+    }
+
+    public static void showDebugPanel(Context context) {
+        if (context == null) {
+            return;
+        }
+        AndroidUtilities.runOnUIThread(() -> {
+            try {
+                YandexAds.showDebugPanel(context);
+            } catch (Throwable e) {
+                FileLog.e("SilentAds: showDebugPanel failed", e);
+            }
+        });
+    }
 
     private static SilentAdsManager instance;
 
@@ -99,11 +136,17 @@ public class SilentAdsManager {
     private boolean initialized;
     private String initError;
 
-    /** Last load outcome, human readable, for the debug report. */
+    /** Strong reference to the Yandex bulk native loader (required by Yandex SDK docs). */
+    private NativeBulkAdLoader nativeBulkAdLoader;
+
+    /** Last native load outcome, human readable, for the debug report. */
     private String lastLoadState = "not started";
     private String lastLoadError;
     private long lastLoadAtMs;
     private int loadAttempts;
+
+    /** Last banner load outcome (bot top strip), for the debug report. */
+    private String lastBannerState = "not loaded";
 
     /** Last ad actually shown (bound to a view), for the debug report. */
     private String lastShownPlacement;
@@ -114,6 +157,7 @@ public class SilentAdsManager {
     private boolean loadInFlight;
     private long lastLoadFailedAtMs;
     private final ArrayList<Runnable> poolListeners = new ArrayList<>();
+    private final ArrayList<Runnable> initCallbacks = new ArrayList<>();
 
     private SilentAdsManager() {
     }
@@ -127,45 +171,103 @@ public class SilentAdsManager {
         }
     }
 
-    /** Initialize the Mobile Ads SDK lazily on demand (skipped for Premium users on channels/bots). */
+    /** Initialize Yandex Mobile Ads SDK lazily on demand (skipped for Premium on channels/bots). */
     public void initialize(Context context) {
-        initializeInternal(context, false);
+        initializeInternal(context, false, null);
     }
 
-    /** Initialize the Mobile Ads SDK for the News feed (shown to both Premium and free users). */
+    /** Initialize Yandex Mobile Ads SDK for the News feed (shown to both Premium and free users). */
     public void initializeForNews(Context context) {
-        initializeInternal(context, true);
+        initializeInternal(context, true, null);
     }
 
-    private void initializeInternal(Context context, boolean allowPremium) {
-        if (initStarted || context == null || (!allowPremium && isCurrentUserPremium())) {
+    /** Ensure SDK is initialized and invoke onReady on the main thread once ready (used by BannerAdView). */
+    public void runWhenInitialized(Context context, boolean allowPremium, Runnable onReady) {
+        if (!allowPremium && isCurrentUserPremium()) {
             return;
         }
-        initStarted = true;
+        boolean alreadyReady;
+        synchronized (this) {
+            alreadyReady = initialized;
+            if (!alreadyReady && onReady != null && !initCallbacks.contains(onReady)) {
+                initCallbacks.add(onReady);
+            }
+        }
+        if (alreadyReady) {
+            if (onReady != null) {
+                AndroidUtilities.runOnUIThread(onReady);
+            }
+            return;
+        }
+        initializeInternal(context != null ? context : ApplicationLoader.applicationContext, allowPremium, null);
+    }
+
+    private void initializeInternal(Context context, boolean allowPremium, Runnable extraCallback) {
+        if (context == null || (!allowPremium && isCurrentUserPremium())) {
+            return;
+        }
+        boolean shouldStart = false;
+        synchronized (this) {
+            if (extraCallback != null && !initCallbacks.contains(extraCallback)) {
+                initCallbacks.add(extraCallback);
+            }
+            if (initialized) {
+                flushInitCallbacksLocked();
+                return;
+            }
+            if (!initStarted) {
+                initStarted = true;
+                shouldStart = true;
+            }
+        }
+        if (!shouldStart) {
+            return;
+        }
         final Context appContext = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        Utilities.globalQueue.postRunnable(() -> {
+        // Yandex Mobile Ads SDK 8 requires all SDK calls on the main UI thread.
+        AndroidUtilities.runOnUIThread(() -> {
             try {
-                MobileAds.initialize(appContext, status -> {
-                    initialized = true;
-                    FileLog.d("SilentAds: MobileAds initialized (allowPremium=" + allowPremium + ")");
+                YandexAds.setLocationTracking(false);
+                YandexAds.getAdVolumeController().setMuted(true);
+                YandexAds.initialize(appContext, () -> {
+                    synchronized (SilentAdsManager.this) {
+                        initialized = true;
+                        initError = null;
+                        flushInitCallbacksLocked();
+                    }
+                    FileLog.d("SilentAds: YandexAds v" + getSdkVersion() + " initialized (allowPremium=" + allowPremium + ")");
                     ensureLoadedInternal(allowPremium);
                 });
             } catch (Throwable e) {
-                initError = String.valueOf(e.getMessage());
-                FileLog.e("SilentAds: MobileAds.initialize failed", e);
+                synchronized (SilentAdsManager.this) {
+                    initError = String.valueOf(e.getMessage());
+                    initStarted = false;
+                }
+                FileLog.e("SilentAds: YandexAds.initialize failed", e);
             }
         });
     }
 
-    public boolean isInitialized() {
+    private void flushInitCallbacksLocked() {
+        if (initCallbacks.isEmpty()) {
+            return;
+        }
+        ArrayList<Runnable> copy = new ArrayList<>(initCallbacks);
+        initCallbacks.clear();
+        for (Runnable r : copy) {
+            AndroidUtilities.runOnUIThread(r);
+        }
+    }
+
+    public synchronized boolean isInitialized() {
         return initialized;
     }
 
-    public String getInitError() {
+    public synchronized String getInitError() {
         return initError;
     }
 
-    /** Remove and destroy any cached NativeAds older than AD_CACHE_TTL_MS (AdMob 1-hour expiry rule). */
+    /** Remove any cached NativeAds older than AD_CACHE_TTL_MS. */
     private synchronized void purgeExpiredLocked() {
         if (pool.isEmpty()) {
             return;
@@ -176,18 +278,12 @@ public class SilentAdsManager {
             PooledAd item = it.next();
             if (item == null || item.ad == null || item.isExpired(now)) {
                 it.remove();
-                if (item != null && item.ad != null) {
-                    try {
-                        item.ad.destroy();
-                    } catch (Throwable ignored) {
-                    }
-                }
             }
         }
     }
 
     /**
-     * Take one loaded ad from the pool for Channels/Bots, or null when the pool
+     * Take one loaded NativeAd from the pool for Channels, or null when the pool
      * is empty or the user is Telegram Premium.
      */
     public synchronized NativeAd takeAd() {
@@ -198,9 +294,8 @@ public class SilentAdsManager {
     }
 
     /**
-     * Take one loaded ad from the pool for the News feed (shown to ALL users,
-     * both Premium and non-Premium). The caller owns the returned NativeAd and
-     * must destroy() it when done.
+     * Take one loaded NativeAd from the pool for the News feed (shown to ALL users,
+     * both Premium and non-Premium).
      */
     public synchronized NativeAd takeAdForNews() {
         return takeAdInternal(true);
@@ -229,7 +324,7 @@ public class SilentAdsManager {
     private boolean refillScheduled;
     private boolean refillAllowPremium;
 
-    /** Start a background refill when the pool is low (skipped for Premium on channels/bots). */
+    /** Start a background refill when the pool is low (skipped for Premium on channels). */
     public synchronized void ensureLoaded() {
         ensureLoadedInternal(false);
     }
@@ -245,7 +340,7 @@ public class SilentAdsManager {
         }
         purgeExpiredLocked();
         if (!initStarted && ApplicationLoader.applicationContext != null) {
-            AndroidUtilities.runOnUIThread(() -> initializeInternal(ApplicationLoader.applicationContext, allowPremium), 1200);
+            AndroidUtilities.runOnUIThread(() -> initializeInternal(ApplicationLoader.applicationContext, allowPremium, null), 600);
             return;
         }
         if (allowPremium) {
@@ -259,88 +354,113 @@ public class SilentAdsManager {
             return;
         }
         refillScheduled = true;
-        AndroidUtilities.runOnUIThread(this::executeEnsureLoaded, 1200);
+        AndroidUtilities.runOnUIThread(this::executeEnsureLoaded, 600);
     }
 
-    private synchronized void executeEnsureLoaded() {
-        boolean allowPremium = refillAllowPremium;
-        refillScheduled = false;
-        refillAllowPremium = false;
-        purgeExpiredLocked();
-        if ((!allowPremium && isCurrentUserPremium()) || !initialized || loadInFlight || pool.size() >= 2) {
-            return;
+    private void executeEnsureLoaded() {
+        final boolean allowPremium;
+        synchronized (this) {
+            allowPremium = refillAllowPremium;
+            refillScheduled = false;
+            refillAllowPremium = false;
+            purgeExpiredLocked();
+            if ((!allowPremium && isCurrentUserPremium()) || !initialized || loadInFlight || pool.size() >= 2) {
+                return;
+            }
+            if (lastLoadFailedAtMs > 0 && System.currentTimeMillis() - lastLoadFailedAtMs < 30000) {
+                return;
+            }
+            loadInFlight = true;
+            loadAttempts++;
+            lastLoadState = "loading";
         }
-        if (lastLoadFailedAtMs > 0 && System.currentTimeMillis() - lastLoadFailedAtMs < 30000) {
-            return;
-        }
+
         Context context = ApplicationLoader.applicationContext;
         if (context == null) {
+            synchronized (this) {
+                loadInFlight = false;
+            }
             return;
         }
-        loadInFlight = true;
-        loadAttempts++;
-        lastLoadState = "loading";
+
         try {
-            VideoOptions videoOptions = new VideoOptions.Builder()
-                    .setStartMuted(true)
-                    .build();
-            NativeAdOptions nativeAdOptions = new NativeAdOptions.Builder()
-                    .setAdChoicesPlacement(NativeAdOptions.ADCHOICES_TOP_RIGHT)
-                    .setVideoOptions(videoOptions)
-                    .build();
-            AdLoader loader = new AdLoader.Builder(context, getActiveAdUnitId())
-                    .withNativeAdOptions(nativeAdOptions)
-                    .forNativeAd(ad -> {
-                        synchronized (SilentAdsManager.this) {
-                            purgeExpiredLocked();
-                            if (pool.size() < POOL_MAX) {
-                                pool.add(new PooledAd(ad, System.currentTimeMillis()));
-                            } else {
-                                ad.destroy();
+            if (nativeBulkAdLoader == null) {
+                nativeBulkAdLoader = new NativeBulkAdLoader(context);
+            }
+            AdRequest request = buildAdRequest(getActiveAdUnitId());
+            // shouldLoadImagesAutomatically = true ensures icons/images are ready before bind.
+            NativeAdOptions options = new NativeAdOptions(true);
+            nativeBulkAdLoader.loadAds(request, REFILL_COUNT, options, new NativeBulkAdLoadListener() {
+                @Override
+                public void onAdsLoaded(@NonNull List<NativeAd> nativeAds) {
+                    int added = 0;
+                    long now = System.currentTimeMillis();
+                    synchronized (SilentAdsManager.this) {
+                        loadInFlight = false;
+                        lastLoadAtMs = now;
+                        purgeExpiredLocked();
+                        if (nativeAds != null) {
+                            for (NativeAd ad : nativeAds) {
+                                if (ad != null && pool.size() < POOL_MAX) {
+                                    pool.add(new PooledAd(ad, now));
+                                    added++;
+                                }
                             }
                         }
-                        onAdLoaded();
-                    })
-                    .withAdListener(new AdListener() {
-                        @Override
-                        public void onAdFailedToLoad(LoadAdError error) {
-                            synchronized (SilentAdsManager.this) {
-                                loadInFlight = false;
-                                lastLoadAtMs = System.currentTimeMillis();
-                                lastLoadFailedAtMs = lastLoadAtMs;
-                                lastLoadError = error == null ? "unknown" : ("code " + error.getCode() + ": " + error.getMessage());
-                                lastLoadState = "failed (" + lastLoadError + ")";
-                            }
-                            FileLog.d("SilentAds: load failed: " + lastLoadError);
-                            notifyPoolListeners();
+                        if (added > 0) {
+                            lastLoadError = null;
+                            lastLoadState = "loaded (+" + added + ", pool " + pool.size() + ")";
+                        } else {
+                            lastLoadFailedAtMs = now;
+                            lastLoadError = "empty bulk response";
+                            lastLoadState = "failed (empty response)";
                         }
-                    })
-                    .build();
-            loader.loadAds(new AdRequest.Builder().build(), REFILL_COUNT);
+                    }
+                    FileLog.d("SilentAds: Yandex native bulk loaded added=" + added + " pool=" + getPoolSize());
+                    notifyPoolListeners();
+                }
+
+                @Override
+                public void onAdsFailedToLoad(@NonNull AdRequestError error) {
+                    synchronized (SilentAdsManager.this) {
+                        loadInFlight = false;
+                        lastLoadAtMs = System.currentTimeMillis();
+                        lastLoadFailedAtMs = lastLoadAtMs;
+                        lastLoadError = "code " + error.getCode() + ": " + error.getDescription();
+                        lastLoadState = "failed (" + lastLoadError + ")";
+                    }
+                    FileLog.d("SilentAds: Yandex native load failed: " + lastLoadError);
+                    notifyPoolListeners();
+                }
+            });
         } catch (Throwable e) {
-            loadInFlight = false;
-            lastLoadError = String.valueOf(e.getMessage());
-            lastLoadState = "failed (exception: " + lastLoadError + ")";
-            FileLog.e("SilentAds: loadAds threw", e);
+            synchronized (this) {
+                loadInFlight = false;
+                lastLoadFailedAtMs = System.currentTimeMillis();
+                lastLoadError = String.valueOf(e.getMessage());
+                lastLoadState = "failed (exception: " + lastLoadError + ")";
+            }
+            FileLog.e("SilentAds: Yandex native loadAds threw", e);
         }
     }
 
-    private void onAdLoaded() {
-        synchronized (this) {
-            loadInFlight = false;
-            lastLoadAtMs = System.currentTimeMillis();
-            lastLoadError = null;
-            lastLoadState = "loaded (pool " + pool.size() + ")";
+    /** Record banner load status (bot top strip) for diagnostics. */
+    public synchronized void recordBannerStatus(boolean success, String detail) {
+        if (success) {
+            lastBannerState = "loaded @ " + formatTime(System.currentTimeMillis());
+        } else {
+            lastBannerState = "failed (" + (detail == null ? "unknown" : detail) + ") @ " + formatTime(System.currentTimeMillis());
         }
-        FileLog.d("SilentAds: native ad loaded, pool=" + pool.size());
-        notifyPoolListeners();
     }
 
-    /** Called when a native ad is bound to a view and becomes visible. */
+    public synchronized String getLastBannerState() {
+        return lastBannerState;
+    }
+
+    /** Called when an ad is bound to a view and becomes visible. */
     public synchronized void recordShown(String placement, String dialogLabel) {
         lastShownPlacement = placement;
         lastShownDialog = dialogLabel == null ? "" : dialogLabel;
-        lastShownAtMs = System.currentTimeMillis();
         if (lastShownDialog.length() > 100) {
             lastShownDialog = lastShownDialog.substring(0, 100);
         }
@@ -420,14 +540,16 @@ public class SilentAdsManager {
         synchronized (poolListeners) {
             listeners = poolListeners.size();
         }
-        return "initStarted=" + initStarted
+        return "sdk=Yandex(" + getSdkVersion() + ")"
+                + " initStarted=" + initStarted
                 + " initialized=" + initialized
                 + " pool=" + pool.size()
                 + " loadInFlight=" + loadInFlight
                 + " loadAttempts=" + loadAttempts
                 + " listeners=" + listeners
                 + " testMode=" + USE_TEST_ADS
-                + " state=" + lastLoadState
+                + " native=" + lastLoadState
+                + " banner=" + lastBannerState
                 + (lastLoadError != null ? " err=" + lastLoadError : "")
                 + (lastShownPlacement != null ? " lastShown=" + lastShownPlacement : "");
     }

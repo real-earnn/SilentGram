@@ -41,13 +41,13 @@ public class NewsAds {
 
     private static long nextId = 1;
 
-    /** One sponsored post in the News feed (SilentGram AdMob NativeAd, never Telegram's own ads). */
+    /** One sponsored post in the News feed (SilentGram Yandex NativeAd, never Telegram's own ads). */
     public static class Ad {
         /** The row's id in the list. */
         public final long id;
         public final TLRPC.TL_sponsoredMessage message;
-        /** SilentGram: owned AdMob NativeAd for this News feed slot (destroyed with the queue). */
-        public final com.google.android.gms.ads.nativead.NativeAd nativeAd;
+        /** SilentGram: owned Yandex NativeAd for this News feed slot. */
+        public final com.yandex.mobile.ads.nativeads.NativeAd nativeAd;
         /** True on occasional featured slots (1 out of 3) that show a clean media preview if available. */
         public final boolean featuredLarge;
         public final String name, text, button, url, sponsorInfo, additionalInfo;
@@ -73,26 +73,22 @@ public class NewsAds {
             this.additionalInfo = message.additional_info;
         }
 
-        Ad(com.google.android.gms.ads.nativead.NativeAd nativeAd, boolean featuredLarge) {
+        Ad(com.yandex.mobile.ads.nativeads.NativeAd nativeAd, boolean featuredLarge) {
             this.id = nextId++;
             this.message = null;
             this.nativeAd = nativeAd;
             this.featuredLarge = featuredLarge;
-            this.name = nativeAd != null && nativeAd.getHeadline() != null ? nativeAd.getHeadline() : "";
-            this.text = nativeAd != null && nativeAd.getBody() != null ? nativeAd.getBody() : "";
-            this.button = nativeAd != null && nativeAd.getCallToAction() != null ? nativeAd.getCallToAction() : "";
-            this.url = null;
-            this.sponsorInfo = null;
+            com.yandex.mobile.ads.nativeads.NativeAdAssets assets = nativeAd != null ? nativeAd.getAdAssets() : null;
+            this.name = assets != null && assets.getTitle() != null ? assets.getTitle() : "";
+            this.text = assets != null && assets.getBody() != null ? assets.getBody() : "";
+            this.button = assets != null && assets.getCallToAction() != null ? assets.getCallToAction() : "";
+            this.url = assets != null ? assets.getDomain() : null;
+            this.sponsorInfo = assets != null ? assets.getSponsored() : null;
             this.additionalInfo = null;
         }
 
         public void destroy() {
-            if (nativeAd != null) {
-                try {
-                    nativeAd.destroy();
-                } catch (Throwable ignored) {
-                }
-            }
+            // Yandex NativeAd instances are garbage-collected once unreferenced.
         }
 
         /** The link for Sponsor Info: whole but without http(s)://, its host decoded from punycode. */
@@ -141,7 +137,7 @@ public class NewsAds {
             return placed.isEmpty() ? null : placed.get(placed.size() - 1);
         }
 
-        /** Pulls ready AdMob native ads from SilentAdsManager (works for Premium & free users). */
+        /** Pulls ready Yandex native ads from SilentAdsManager (works for Premium & free users). */
         public void load(int classGuid, Runnable onLoaded) {
             if (!pending.isEmpty()) {
                 return;
@@ -149,7 +145,7 @@ public class NewsAds {
             org.telegram.messenger.SilentAdsManager manager = org.telegram.messenger.SilentAdsManager.getInstance();
             int added = 0;
             while (pending.size() < 2) {
-                com.google.android.gms.ads.nativead.NativeAd nativeAd = manager.takeAdForNews();
+                com.yandex.mobile.ads.nativeads.NativeAd nativeAd = manager.takeAdForNews();
                 if (nativeAd == null) {
                     break;
                 }
@@ -165,7 +161,7 @@ public class NewsAds {
                     onLoaded.run();
                 }
             } else {
-                // Warm up / refill the AdMob pool; NewsActivity's pool listener will re-trigger placement.
+                // Warm up / refill the Yandex pool; NewsActivity's pool listener will re-trigger placement.
                 manager.ensureLoadedForNews();
             }
         }

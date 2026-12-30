@@ -3,7 +3,6 @@ package org.telegram.ui.Components;
 import android.content.Context;
 import android.graphics.Outline;
 import android.graphics.Typeface;
-import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -14,8 +13,23 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import com.google.android.gms.ads.nativead.NativeAd;
-import com.google.android.gms.ads.nativead.NativeAdView;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.yandex.mobile.ads.banner.BannerAdEventListener;
+import com.yandex.mobile.ads.banner.BannerAdSize;
+import com.yandex.mobile.ads.banner.BannerAdView;
+import com.yandex.mobile.ads.common.AdBindingResult;
+import com.yandex.mobile.ads.common.AdRequestError;
+import com.yandex.mobile.ads.common.ImpressionData;
+import com.yandex.mobile.ads.nativeads.MediaView;
+import com.yandex.mobile.ads.nativeads.NativeAd;
+import com.yandex.mobile.ads.nativeads.NativeAdAssets;
+import com.yandex.mobile.ads.nativeads.NativeAdEventListener;
+import com.yandex.mobile.ads.nativeads.NativeAdView;
+import com.yandex.mobile.ads.nativeads.NativeAdViewBinder;
+import com.yandex.mobile.ads.nativeads.NativeAdWarning;
+import com.yandex.mobile.ads.nativeads.Rating;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.FileLog;
@@ -26,34 +40,21 @@ import org.telegram.ui.ActionBar.Theme;
 import java.util.Locale;
 
 /**
- * SilentGram v2.0.28: the AdMob Native Advanced card.
- *
- * Style follows the Plus Messenger ad the user screenshotted: a small
- * dark rounded-rectangle card — app icon on the left, title plus a
- * gold star-rating line, an INSTALL-style call-to-action button, a
- * small "Ad" badge and an X close button. It is a NativeAdView, so
- * the SDK tracks impressions/clicks on the registered asset views.
- * The "Ad" badge is mandatory (AdMob policy: the ad must be clearly
- * identifiable, never disguised as a message).
+ * SilentGram: Yandex Mobile Ads SDK 8.8.1 Ad View for Channels and Bots.
  *
  * Two modes:
- * - MODE_CARD: channel list row (below the last post, between posts).
- * - MODE_STRIP: compact full-width strip for bot chats, just below
- *   the top bar (small patti, poori patti).
+ * - MODE_CARD (Broadcast Channels, non-Premium only):
+ *   Custom-designed Yandex NativeAd card inside NativeAdView matching
+ *   Telegram's incoming message bubble, with icon/favicon, title, star rating,
+ *   Yandex feedback menu, rounded MediaView (supports images AND muted video
+ *   at >= 300x160dp), body, legal warning, "Ad" sponsored badge, age/domain,
+ *   and CTA button.
+ * - MODE_STRIP (Bot chats top bar, non-Premium only):
+ *   Compact full-width Yandex Adaptive Sticky Banner (BannerAdView) with a
+ *   non-overlapping close X button on the right.
  *
- * The close X behaves like official Telegram's sponsored-ad X: it
- * opens Telegram's OWN Premium page (the "no ads" feature sheet —
- * the same page Settings -> Telegram Premium opens) and dismisses
- * the ad for the current chat open (the adapter collapses the row,
- * the bot strip hides itself). It never reports a click to AdMob.
- *
- * Composition, not inheritance: NativeAdView is a FINAL class in
- * play-services-ads 24.9.0 and cannot be subclassed (that was the
- * v2.0.28 build failure). This class is a FrameLayout holding a
- * private inner NativeAdView; the card/strip layouts are built
- * INSIDE the inner NativeAdView, so the registered asset views
- * (headline, body, icon, call-to-action) are descendants of it,
- * which the AdMob SDK requires for impression/click tracking.
+ * Close X behavior mirrors official Telegram's sponsored-ad X: opens Telegram's
+ * own Premium sheet ("no ads") and dismisses the ad for the current chat open.
  */
 public class SilentNativeAdView extends FrameLayout {
 
@@ -64,20 +65,79 @@ public class SilentNativeAdView extends FrameLayout {
         return AndroidUtilities.dp(v);
     }
 
+    /**
+     * Compact star-rating TextView implementing Yandex's Rating interface so it
+     * binds natively via NativeAdViewBinder.Builder.setRatingView().
+     */
+    public static class StarRatingView extends TextView implements Rating {
+        private float rating;
+        private boolean compact;
+
+        public StarRatingView(Context context) {
+            this(context, false);
+        }
+
+        public StarRatingView(Context context, boolean compact) {
+            super(context);
+            this.compact = compact;
+            setSingleLine(true);
+        }
+
+        @Override
+        public float getRating() {
+            return rating;
+        }
+
+        @Override
+        public void setRating(float rating) {
+            this.rating = rating;
+            if (rating <= 0f) {
+                setText("");
+                setVisibility(GONE);
+                return;
+            }
+            if (compact) {
+                setText(String.format(Locale.US, "\u2605 %.1f", rating));
+            } else {
+                int filled = Math.round(Math.max(0f, Math.min(5f, rating)));
+                StringBuilder sb = new StringBuilder(16);
+                for (int i = 0; i < 5; i++) {
+                    sb.append(i < filled ? '\u2605' : '\u2606');
+                }
+                sb.append(String.format(Locale.US, " %.1f", rating));
+                setText(sb.toString());
+            }
+            setVisibility(VISIBLE);
+        }
+    }
+
     private final int mode;
     private final Theme.ResourcesProvider resourcesProvider;
 
-    /** The real AdMob view; all asset views live inside it. */
-    private final NativeAdView nativeAdView;
-
+    // MODE_CARD (Yandex NativeAd) views
+    private NativeAdView nativeAdView;
     private View cardContainer;
     private ImageView iconView;
-    private TextView headlineView;
-    private TextView ratingView;
-    private TextView bodyView;
-    private TextView ctaView;
-    private TextView adBadgeView;
+    private ImageView faviconView;
+    private TextView titleView;
+    private StarRatingView ratingView;
+    private ImageView feedbackView;
     private ImageView closeView;
+    private FrameLayout mediaContainer;
+    private MediaView mediaView;
+    private TextView bodyView;
+    private TextView warningView;
+    private TextView sponsoredView;
+    private TextView ageView;
+    private TextView domainView;
+    private TextView priceView;
+    private TextView ctaView;
+
+    // MODE_STRIP (Yandex Adaptive Sticky Banner) views
+    private BannerAdView bannerAdView;
+    private boolean bannerLoadStarted;
+    private boolean bannerLoaded;
+    private boolean bannerDestroyed;
 
     private NativeAd boundAd;
     private String placement = "";
@@ -89,13 +149,10 @@ public class SilentNativeAdView extends FrameLayout {
         this.mode = mode;
         this.resourcesProvider = resourcesProvider;
         setLayoutParams(new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        nativeAdView = new NativeAdView(context);
-        nativeAdView.setLayoutParams(new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        addView(nativeAdView);
         if (mode == MODE_STRIP) {
-            buildStrip(context);
+            buildBannerStrip(context);
         } else {
-            buildCard(context);
+            buildNativeCard(context);
         }
         applyColors();
     }
@@ -113,12 +170,19 @@ public class SilentNativeAdView extends FrameLayout {
         return boundAd;
     }
 
-    // ---- layout ----
+    /** True if a NativeAd is bound (MODE_CARD) or the sticky BannerAdView has loaded (MODE_STRIP). */
+    public boolean hasLoadedAd() {
+        return mode == MODE_STRIP ? bannerLoaded : (boundAd != null);
+    }
 
-    private void buildCard(Context context) {
+    // ---- MODE_CARD: Yandex NativeAd layout ----
+
+    private void buildNativeCard(Context context) {
+        nativeAdView = new NativeAdView(context);
+        nativeAdView.setLayoutParams(new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        addView(nativeAdView);
+
         FrameLayout card = new FrameLayout(context);
-        card.setLayoutParams(new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP));
-        // Side margins like a message bubble; the holder is full width.
         LayoutParams cardLp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         cardLp.leftMargin = dp(8);
         cardLp.rightMargin = dp(8);
@@ -132,6 +196,7 @@ public class SilentNativeAdView extends FrameLayout {
         column.setPadding(dp(10), dp(10), dp(10), dp(10));
         card.addView(column, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
+        // Top row: icon/favicon + title/rating + Yandex feedback icon + SilentGram close X
         LinearLayout topRow = new LinearLayout(context);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -146,22 +211,40 @@ public class SilentNativeAdView extends FrameLayout {
                 outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(8));
             }
         });
-        topRow.addView(iconView, LayoutHelper.createLinear(dp(48), dp(48), 0, 0, dp(10), 0));
+        topRow.addView(iconView, LayoutHelper.createLinear(44, 44, 0, 0, 10, 0));
+
+        faviconView = new ImageView(context);
+        faviconView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        faviconView.setClipToOutline(true);
+        faviconView.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(4));
+            }
+        });
+        faviconView.setVisibility(GONE);
+        topRow.addView(faviconView, LayoutHelper.createLinear(22, 22, 0, 0, 8, 0));
 
         LinearLayout middle = new LinearLayout(context);
         middle.setOrientation(LinearLayout.VERTICAL);
         topRow.addView(middle, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
 
-        headlineView = new TextView(context);
-        headlineView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
-        headlineView.setTypeface(Typeface.DEFAULT_BOLD);
-        headlineView.setSingleLine(true);
-        headlineView.setEllipsize(TextUtils.TruncateAt.END);
-        middle.addView(headlineView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        titleView = new TextView(context);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        middle.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        ratingView = new TextView(context);
-        ratingView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-        middle.addView(ratingView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 2, 0));
+        ratingView = new StarRatingView(context, false);
+        ratingView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        ratingView.setVisibility(GONE);
+        middle.addView(ratingView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
+
+        feedbackView = new ImageView(context);
+        feedbackView.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        feedbackView.setPadding(dp(3), dp(3), dp(3), dp(3));
+        topRow.addView(feedbackView, LayoutHelper.createLinear(26, 26, 4, 0, 2, 0));
 
         closeView = new ImageView(context);
         closeView.setImageResource(R.drawable.msg_cancel);
@@ -172,248 +255,340 @@ public class SilentNativeAdView extends FrameLayout {
                 onCloseListener.run();
             }
         });
-        // Reserve top-right breathing room so Google's AdChoices overlay never overlaps closeView or headline.
-        topRow.setPadding(0, 0, dp(24), 0);
-        topRow.addView(closeView, LayoutHelper.createLinear(dp(28), dp(28)));
+        topRow.addView(closeView, LayoutHelper.createLinear(28, 28, 2, 0, 0, 0));
+
+        // Rounded MediaView container (supports Yandex images, media banners & muted video >= 300x160dp)
+        mediaContainer = new FrameLayout(context);
+        mediaContainer.setClipToOutline(true);
+        mediaContainer.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(10));
+            }
+        });
+        mediaContainer.setVisibility(GONE);
+        mediaView = new MediaView(context);
+        mediaContainer.addView(mediaView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 176));
+        column.addView(mediaContainer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
 
         bodyView = new TextView(context);
-        bodyView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        bodyView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
         bodyView.setMaxLines(2);
         bodyView.setEllipsize(TextUtils.TruncateAt.END);
-        column.addView(bodyView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6, 0));
+        column.addView(bodyView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
 
+        warningView = new TextView(context);
+        warningView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+        warningView.setMaxLines(2);
+        warningView.setEllipsize(TextUtils.TruncateAt.END);
+        warningView.setVisibility(GONE);
+        column.addView(warningView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
+
+        // Bottom row: sponsored badge + age + domain + price + CTA pill
         LinearLayout bottomRow = new LinearLayout(context);
         bottomRow.setOrientation(LinearLayout.HORIZONTAL);
         bottomRow.setGravity(Gravity.CENTER_VERTICAL);
-        column.addView(bottomRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        column.addView(bottomRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
 
-        adBadgeView = new TextView(context);
-        adBadgeView.setText("Ad");
-        adBadgeView.setTypeface(Typeface.DEFAULT_BOLD);
-        adBadgeView.setGravity(Gravity.CENTER);
-        adBadgeView.setMinWidth(dp(22));
-        adBadgeView.setMinHeight(dp(18));
-        adBadgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
-        adBadgeView.setPadding(dp(6), dp(2), dp(6), dp(2));
-        bottomRow.addView(adBadgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+        sponsoredView = new TextView(context);
+        sponsoredView.setText("Ad");
+        sponsoredView.setTypeface(Typeface.DEFAULT_BOLD);
+        sponsoredView.setGravity(Gravity.CENTER);
+        sponsoredView.setMinWidth(dp(22));
+        sponsoredView.setMinHeight(dp(18));
+        sponsoredView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+        sponsoredView.setPadding(dp(6), dp(2), dp(6), dp(2));
+        bottomRow.addView(sponsoredView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
 
-        View spacer = new View(context);
-        bottomRow.addView(spacer, LayoutHelper.createLinear(0, 1, 1f));
+        ageView = new TextView(context);
+        ageView.setTypeface(Typeface.DEFAULT_BOLD);
+        ageView.setGravity(Gravity.CENTER);
+        ageView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5f);
+        ageView.setPadding(dp(4), dp(1), dp(4), dp(1));
+        ageView.setVisibility(GONE);
+        bottomRow.addView(ageView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
+
+        FrameLayout domainHolder = new FrameLayout(context);
+        domainView = new TextView(context);
+        domainView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+        domainView.setSingleLine(true);
+        domainView.setEllipsize(TextUtils.TruncateAt.END);
+        domainView.setVisibility(GONE);
+        domainHolder.addView(domainView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
+        bottomRow.addView(domainHolder, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 6, 0));
+
+        priceView = new TextView(context);
+        priceView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+        priceView.setSingleLine(true);
+        priceView.setVisibility(GONE);
+        bottomRow.addView(priceView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
 
         ctaView = new TextView(context);
-        ctaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        ctaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
         ctaView.setTypeface(Typeface.DEFAULT_BOLD);
-        ctaView.setPadding(dp(8), dp(4), dp(8), dp(4));
+        ctaView.setSingleLine(true);
+        ctaView.setEllipsize(TextUtils.TruncateAt.END);
+        ctaView.setPadding(dp(12), dp(5), dp(12), dp(5));
         bottomRow.addView(ctaView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
 
         nativeAdView.addView(card);
     }
 
-    private void buildStrip(Context context) {
-        FrameLayout strip = new FrameLayout(context);
+    // ---- MODE_STRIP: Yandex Adaptive Sticky Banner layout ----
+
+    private void buildBannerStrip(Context context) {
+        LinearLayout strip = new LinearLayout(context);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        strip.setGravity(Gravity.CENTER_VERTICAL);
         LayoutParams stripLp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         stripLp.topMargin = dp(2);
         stripLp.bottomMargin = dp(2);
         strip.setLayoutParams(stripLp);
         cardContainer = strip;
 
-        LinearLayout row = new LinearLayout(context);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        // Reserve top-right clearance so AdMob's AdChoices overlay never collides with closeView.
-        row.setPadding(dp(10), dp(8), dp(28), dp(8));
-        strip.addView(row, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-        iconView = new ImageView(context);
-        iconView.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        iconView.setClipToOutline(true);
-        iconView.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(6));
-            }
-        });
-        row.addView(iconView, LayoutHelper.createLinear(dp(36), dp(36), 0, 0, dp(10), 0));
-
-        headlineView = new TextView(context);
-        headlineView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-        headlineView.setTypeface(Typeface.DEFAULT_BOLD);
-        headlineView.setSingleLine(true);
-        headlineView.setEllipsize(TextUtils.TruncateAt.END);
-        row.addView(headlineView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-
-        ctaView = new TextView(context);
-        ctaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-        ctaView.setTypeface(Typeface.DEFAULT_BOLD);
-        ctaView.setPadding(dp(8), dp(4), dp(8), dp(4));
-        row.addView(ctaView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, dp(8), 0, 0));
-
-        adBadgeView = new TextView(context);
-        adBadgeView.setText("Ad");
-        adBadgeView.setTypeface(Typeface.DEFAULT_BOLD);
-        adBadgeView.setGravity(Gravity.CENTER);
-        adBadgeView.setMinWidth(dp(22));
-        adBadgeView.setMinHeight(dp(18));
-        adBadgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
-        adBadgeView.setPadding(dp(6), dp(2), dp(6), dp(2));
-        row.addView(adBadgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, dp(6), 0, 0));
+        bannerAdView = new BannerAdView(context);
+        strip.addView(bannerAdView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
 
         closeView = new ImageView(context);
         closeView.setImageResource(R.drawable.msg_cancel);
         closeView.setScaleType(ImageView.ScaleType.CENTER);
-        closeView.setPadding(dp(2), dp(2), dp(2), dp(2));
+        closeView.setPadding(dp(6), dp(6), dp(6), dp(6));
         closeView.setOnClickListener(v -> {
             if (onCloseListener != null) {
                 onCloseListener.run();
             }
         });
-        row.addView(closeView, LayoutHelper.createLinear(dp(24), dp(24)));
+        strip.addView(closeView, LayoutHelper.createLinear(36, 36, Gravity.CENTER_VERTICAL, 2, 0, 4, 0));
 
-        // Strip has no body / rating line.
-        bodyView = null;
-        ratingView = null;
-
-        nativeAdView.addView(strip);
+        addView(strip);
     }
 
-    /** Re-apply theme colors (called on build and on every bind, so a theme change refreshes the card). */
+    /** Load the Yandex Adaptive Sticky Banner for bot chats (MODE_STRIP only). */
+    public void loadBannerAd(Runnable onLoaded) {
+        if (mode != MODE_STRIP || bannerAdView == null || bannerDestroyed || bannerLoadStarted) {
+            return;
+        }
+        bannerLoadStarted = true;
+        final Context ctx = getContext();
+        SilentAdsManager.getInstance().runWhenInitialized(ctx, false, () -> {
+            if (bannerDestroyed || bannerAdView == null) {
+                return;
+            }
+            try {
+                int screenWidthDp = Math.round(ctx.getResources().getDisplayMetrics().widthPixels / Math.max(1f, AndroidUtilities.density));
+                // Reserve 44dp on the right for closeView so it never overlaps the Yandex banner.
+                int adWidthDp = Math.max(280, screenWidthDp - 44);
+                bannerAdView.setAdSize(BannerAdSize.sticky(ctx, adWidthDp));
+                bannerAdView.setBannerAdEventListener(new BannerAdEventListener() {
+                    @Override
+                    public void onAdLoaded() {
+                        if (bannerDestroyed) {
+                            return;
+                        }
+                        bannerLoaded = true;
+                        applyColors();
+                        setVisibility(VISIBLE);
+                        SilentAdsManager.getInstance().recordBannerStatus(true, null);
+                        SilentAdsManager.getInstance().recordShown(placement, dialogLabel);
+                        if (onLoaded != null) {
+                            onLoaded.run();
+                        }
+                    }
+
+                    @Override
+                    public void onAdFailedToLoad(@NonNull AdRequestError error) {
+                        bannerLoaded = false;
+                        String desc = "code " + error.getCode() + ": " + error.getDescription();
+                        SilentAdsManager.getInstance().recordBannerStatus(false, desc);
+                        FileLog.d("SilentAds: Yandex banner failed: " + desc);
+                    }
+
+                    @Override
+                    public void onAdClicked() {
+                        FileLog.d("SilentAds: Yandex banner clicked (" + placement + ")");
+                    }
+
+                    @Override
+                    public void onImpression(@Nullable ImpressionData impressionData) {
+                        FileLog.d("SilentAds: Yandex banner impression (" + placement + ")");
+                    }
+                });
+                bannerAdView.loadAd(SilentAdsManager.buildAdRequest(SilentAdsManager.getActiveBannerAdUnitId()));
+            } catch (Throwable e) {
+                SilentAdsManager.getInstance().recordBannerStatus(false, String.valueOf(e.getMessage()));
+                FileLog.e("SilentAds: Yandex banner loadAd threw", e);
+            }
+        });
+    }
+
+    /** Re-apply theme colors on build and every bind. */
     private void applyColors() {
         int bg = Theme.getColor(Theme.key_chat_inBubble, resourcesProvider);
         int text = Theme.getColor(Theme.key_chat_messageTextIn, resourcesProvider);
         int link = Theme.getColor(Theme.key_chat_messageLinkIn, resourcesProvider);
+        int muted = Theme.multAlpha(text, 0.6f);
         if (cardContainer != null) {
-            cardContainer.setBackground(Theme.createRoundRectDrawable(dp(12), bg));
+            if (mode == MODE_STRIP) {
+                cardContainer.setBackgroundColor(bg);
+            } else {
+                cardContainer.setBackground(Theme.createRoundRectDrawable(dp(12), bg));
+            }
         }
-        if (headlineView != null) {
-            headlineView.setTextColor(text);
+        if (titleView != null) {
+            titleView.setTextColor(text);
         }
         if (bodyView != null) {
-            bodyView.setTextColor(Theme.multAlpha(text, 0.85f));
+            bodyView.setTextColor(Theme.multAlpha(text, 0.86f));
+        }
+        if (warningView != null) {
+            warningView.setTextColor(muted);
         }
         if (ratingView != null) {
             ratingView.setTextColor(0xFFFFB300);
         }
+        if (domainView != null) {
+            domainView.setTextColor(muted);
+        }
+        if (priceView != null) {
+            priceView.setTextColor(muted);
+        }
         if (ctaView != null) {
             ctaView.setTextColor(link);
+            ctaView.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(8), Theme.multAlpha(link, 0.14f), Theme.multAlpha(link, 0.24f)));
         }
-        if (adBadgeView != null) {
-            adBadgeView.setTextColor(link);
-            adBadgeView.setBackground(Theme.createRoundRectDrawable(dp(4), Theme.multAlpha(link, 0.16f)));
+        if (sponsoredView != null) {
+            sponsoredView.setTextColor(link);
+            sponsoredView.setBackground(Theme.createRoundRectDrawable(dp(4), Theme.multAlpha(link, 0.16f)));
+        }
+        if (ageView != null) {
+            ageView.setTextColor(muted);
+            ageView.setBackground(Theme.createRoundRectDrawable(dp(4), Theme.multAlpha(text, 0.10f)));
         }
         if (closeView != null) {
-            closeView.setColorFilter(Theme.multAlpha(text, 0.6f));
+            closeView.setColorFilter(muted);
         }
     }
 
-    // ---- binding ----
+    // ---- MODE_CARD binding ----
 
     /**
-     * Bind a loaded NativeAd to this view. The SDK fills the
-     * registered asset views (headline, body, icon, call-to-action)
-     * from the ad; the star line is filled here because it is a
-     * TextView, not a RatingBar. All registrations go to the inner
-     * NativeAdView, which owns the asset views as descendants.
-     *
-     * v2.0.29: the asset views are ALSO filled explicitly from the
-     * ad's getters below. On the v2.0.28 device test the SDK-populated
-     * views stayed empty (headline/icon/body/CTA blank in both
-     * screenshots) while the star rating — filled here — rendered,
-     * so the render must not depend on the SDK's population alone.
-     * Filling them here sets the same values the SDK would set, so
-     * it is a no-op when the SDK already populated them, and it
-     * keeps impression/click tracking intact (the views stay
-     * registered on the inner NativeAdView).
+     * Bind a loaded Yandex NativeAd to this card via NativeAdViewBinder.
+     * Binds all standard + compliance assets (title, body, icon/favicon,
+     * MediaView for images/videos, rating, feedback, sponsored, age, domain,
+     * warning, price, CTA).
      */
     public void bindAd(NativeAd ad) {
+        if (mode != MODE_CARD || nativeAdView == null) {
+            return;
+        }
         if (ad == null) {
             unbindAd();
             return;
         }
         applyColors();
+        boolean alreadyBound = (boundAd == ad);
         boundAd = ad;
-        nativeAdView.setHeadlineView(headlineView);
-        if (bodyView != null) {
-            nativeAdView.setBodyView(bodyView);
-        }
-        nativeAdView.setIconView(iconView);
-        nativeAdView.setCallToActionView(ctaView);
-        nativeAdView.setNativeAd(ad);
-        // Explicit population (see the javadoc above): fill the asset
-        // views from the ad so the card/strip renders even if the SDK
-        // leaves them empty.
-        if (ad.getHeadline() != null) {
-            headlineView.setText(ad.getHeadline());
-        }
-        if (ad.getCallToAction() != null) {
-            ctaView.setText(ad.getCallToAction());
-        }
-        if (bodyView != null && ad.getBody() != null) {
-            bodyView.setText(ad.getBody());
-        }
-        if (ad.getIcon() != null && ad.getIcon().getDrawable() != null) {
-            iconView.setImageDrawable(ad.getIcon().getDrawable());
-        }
-        FileLog.d("SilentAds: bindAd mode=" + mode + " placement=" + placement
-                + " headline=" + (ad.getHeadline() == null ? "null" : "ok")
-                + " body=" + (ad.getBody() == null ? "null" : "ok")
-                + " icon=" + (ad.getIcon() == null ? "null" : "ok")
-                + " cta=" + (ad.getCallToAction() == null ? "null" : "ok")
-                + " stars=" + ad.getStarRating());
-        // Asset visibility: the SDK leaves an empty view when the
-        // asset is missing, so hide those views ourselves.
-        if (ad.getIcon() == null) {
-            iconView.setVisibility(GONE);
+
+        NativeAdAssets assets = ad.getAdAssets();
+        boolean hasIcon = assets.getIcon() != null;
+        boolean hasFavicon = !hasIcon && assets.getFavicon() != null;
+        boolean hasVisual = assets.getMedia() != null || assets.getImage() != null;
+        boolean hasBody = !TextUtils.isEmpty(assets.getBody());
+        boolean hasDomain = !TextUtils.isEmpty(assets.getDomain());
+        boolean hasAge = !TextUtils.isEmpty(assets.getAge());
+        boolean hasPrice = !TextUtils.isEmpty(assets.getPrice());
+        boolean hasCta = !TextUtils.isEmpty(assets.getCallToAction());
+        NativeAdWarning warning = assets.getWarning();
+        boolean hasWarning = warning != null && !TextUtils.isEmpty(warning.getValue());
+
+        iconView.setVisibility(hasIcon ? VISIBLE : GONE);
+        faviconView.setVisibility(hasFavicon ? VISIBLE : GONE);
+        feedbackView.setVisibility(assets.isFeedbackAvailable() ? VISIBLE : GONE);
+        mediaContainer.setVisibility(hasVisual ? VISIBLE : GONE);
+        bodyView.setVisibility(hasBody ? VISIBLE : GONE);
+        warningView.setVisibility(hasWarning ? VISIBLE : GONE);
+        ageView.setVisibility(hasAge ? VISIBLE : GONE);
+        domainView.setVisibility(hasDomain ? VISIBLE : GONE);
+        priceView.setVisibility(hasPrice ? VISIBLE : GONE);
+        ctaView.setVisibility(hasCta ? VISIBLE : GONE);
+        if (assets.getRating() == null || assets.getRating() <= 0f) {
+            ratingView.setVisibility(GONE);
         } else {
-            iconView.setVisibility(VISIBLE);
+            ratingView.setRating(assets.getRating());
         }
-        if (bodyView != null) {
-            if (ad.getBody() == null || TextUtils.isEmpty(ad.getBody())) {
-                bodyView.setVisibility(GONE);
+
+        if (!alreadyBound) {
+            NativeAdViewBinder.Builder binderBuilder = new NativeAdViewBinder.Builder(nativeAdView)
+                    .setTitleView(titleView)
+                    .setBodyView(bodyView)
+                    .setCallToActionView(ctaView)
+                    .setIconView(iconView)
+                    .setFaviconView(faviconView)
+                    .setFeedbackView(feedbackView)
+                    .setSponsoredView(sponsoredView)
+                    .setAgeView(ageView)
+                    .setDomainView(domainView)
+                    .setPriceView(priceView)
+                    .setRatingView(ratingView)
+                    .setWarningView(warningView);
+            if (hasVisual) {
+                binderBuilder.setMediaView(mediaView);
+            }
+
+            AdBindingResult result = ad.bindNativeAd(binderBuilder.build());
+            if (result instanceof AdBindingResult.Failure) {
+                AdBindingResult.Failure failure = (AdBindingResult.Failure) result;
+                FileLog.e("SilentAds: Yandex bindNativeAd failed (" + placement + ") missing=" + failure.getMissingAssetName(), failure.getException());
             } else {
-                bodyView.setVisibility(VISIBLE);
+                ad.setNativeAdEventListener(new NativeAdEventListener() {
+                    @Override
+                    public void onAdClicked() {
+                        FileLog.d("SilentAds: Yandex native clicked (" + placement + ")");
+                    }
+
+                    @Override
+                    public void onImpression(@Nullable ImpressionData impressionData) {
+                        FileLog.d("SilentAds: Yandex native impression (" + placement + ")");
+                    }
+                });
             }
         }
-        if (ratingView != null) {
-            Double stars = ad.getStarRating();
-            if (stars == null) {
-                ratingView.setVisibility(GONE);
-            } else {
-                ratingView.setVisibility(VISIBLE);
-                ratingView.setText(formatStars(stars));
-            }
+
+        // Fallback text if Yandex leaves sponsored badge blank on any test creative.
+        if (TextUtils.isEmpty(sponsoredView.getText())) {
+            sponsoredView.setText("Ad");
         }
+
+        FileLog.d("SilentAds: bindAd Yandex mode=" + mode + " placement=" + placement
+                + " type=" + ad.getAdType()
+                + " title=" + (assets.getTitle() != null ? "ok" : "null")
+                + " media=" + (assets.getMedia() != null ? ("hasVideo=" + assets.getMedia().getHasVideo()) : "none")
+                + " cta=" + (hasCta ? "ok" : "null"));
+
         setVisibility(VISIBLE);
-        SilentAdsManager.getInstance().recordShown(placement, dialogLabel);
+        if (!alreadyBound) {
+            SilentAdsManager.getInstance().recordShown(placement, dialogLabel);
+        }
     }
 
-    /** Unbind the current ad (no click/impression tracking afterwards). Does not destroy the ad. */
+    /** Detach reference to the currently bound native ad. */
     public void unbindAd() {
         boundAd = null;
-        try {
-            nativeAdView.setNativeAd(null);
-        } catch (Throwable ignored) {
-        }
     }
 
-    /** Destroy the bound ad and unbind it (call when the view is going away for good). */
+    /** Release ad resources (destroys BannerAdView in MODE_STRIP; clears NativeAd reference in MODE_CARD). */
     public void destroyAd() {
-        if (boundAd != null) {
-            try {
-                boundAd.destroy();
-            } catch (Throwable ignored) {
+        boundAd = null;
+        if (mode == MODE_STRIP) {
+            bannerDestroyed = true;
+            bannerLoaded = false;
+            if (bannerAdView != null) {
+                try {
+                    bannerAdView.destroy();
+                } catch (Throwable ignored) {
+                }
+                bannerAdView = null;
             }
-            boundAd = null;
         }
-        unbindAd();
-    }
-
-    private static String formatStars(double rating) {
-        int filled = (int) Math.round(Math.max(0, Math.min(5, rating)));
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < 5; i++) {
-            sb.append(i < filled ? '\u2605' : '\u2606');
-        }
-        sb.append(String.format(Locale.US, " (%.1f/5.0)", rating));
-        return sb.toString();
     }
 }

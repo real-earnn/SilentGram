@@ -111,10 +111,7 @@
         android:usesCleartextTraffic="true"
         android:enableOnBackInvokedCallback="true"
     >
-        <!-- SilentGram: production AdMob App ID (paired with USE_TEST_ADS=false in SilentAdsManager).
-             Native Ad Validator remains enabled so AdMob Test Mode validates every native layout automatically
-             (Google Mobile Ads SDK only displays the validator on test ads — never on live production ads). -->
-        <meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="ca-app-pub-1165992668251695~5605857807" />
+        <!-- SilentGram: Yandex Mobile Ads SDK 8 auto-registers its initializer & AD_ID permission. -->
 
         <!-- media3-session (1.11+) adds it so that Bluetooth on API 36/37 lists a
              MediaLibraryService app as a media player. Telegram has no MediaLibraryService. -->

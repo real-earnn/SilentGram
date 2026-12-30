@@ -309,14 +309,7 @@ public class SilentDebugReport {
 
 
 
-    // SilentGram v2.0.28: AdMob Native Advanced ads (channels + bots).
-    // App ID / ad unit ID are public identifiers (embedded in the APK),
-    // not secrets. TEST vs REAL is shown explicitly: while the AdMob
-    // account application is declined (2026-11-23, twice), loads use
-    // Google's demo unit and the headline reads "Test Ad". A failed
-    // REAL-ad load (no fill / account not approved) is EXPECTED right
-    // now and is NOT a code bug — real ads need the account re-accepted
-    // AND the app Play-listed, linked, and readiness-reviewed.
+    // SilentGram: Yandex Mobile Ads SDK 8.8.1 (Native ads for channels/News + Sticky Banner for bots).
     private static JSONObject buildAds() {
         try {
             JSONObject ads = new JSONObject();
@@ -326,16 +319,16 @@ public class SilentDebugReport {
             if (initError != null) {
                 ads.put("initError", cap(initError, 300));
             }
-            ads.put("network", "Google AdMob Native Advanced");
-            ads.put("mode", SilentAdsManager.isTestMode() ? "TEST (demo IDs)" : "PRODUCTION (use AdMob Test Apps console for safe testing)");
+            ads.put("network", "Yandex Mobile Ads SDK " + SilentAdsManager.getSdkVersion());
+            ads.put("mode", SilentAdsManager.isTestMode() ? "TEST (demo IDs)" : "PRODUCTION");
             ads.put("appId", SilentAdsManager.APP_ID);
-            ads.put("appIdUsed", SilentAdsManager.getActiveAppId());
-            ads.put("adUnit", SilentAdsManager.NATIVE_AD_UNIT_ID);
-            ads.put("adUnitUsed", SilentAdsManager.getActiveAdUnitId());
+            ads.put("nativeAdUnit", SilentAdsManager.getActiveAdUnitId());
+            ads.put("bannerAdUnit", SilentAdsManager.getActiveBannerAdUnitId());
             ads.put("lastLoad", manager.getLastLoadState());
             ads.put("lastLoadAt", SilentAdsManager.formatTime(manager.getLastLoadAtMs()));
             ads.put("loadAttempts", manager.getLoadAttempts());
             ads.put("pool", manager.getPoolSize());
+            ads.put("bannerStatus", manager.getLastBannerState());
             String placement = manager.getLastShownPlacement();
             if (placement == null) {
                 ads.put("lastShown", "none yet");
@@ -343,7 +336,6 @@ public class SilentDebugReport {
                 ads.put("lastShown", placement + " @ " + SilentAdsManager.formatTime(manager.getLastShownAtMs()));
                 ads.put("lastShownDialog", manager.getLastShownDialog());
             }
-            ads.put("note", "Never click live ads. For safe testing, enable Test Mode for this app version in AdMob Console -> Settings -> Test apps.");
             return ads;
         } catch (Throwable e) {
             return sectionError("ads", e);
